@@ -1,0 +1,1471 @@
+"""Staff dashboard: server-rendered pages + POST actions (replaces the old
+JSON API + staff.js SPA). Roles: admin sees everything; manager gets
+overview/orders/menu/team; cashier orders+menu; waiter orders only."""
+import datetime
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+from functools import wraps
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import User
+from django.db.models import Avg, Count, Max, Sum
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
+from django.utils import timezone
+from django.utils.safestring import mark_safe
+from django.views.decorators.http import require_POST
+
+from . import customer
+from .models import (Branch, BranchTable, BranchTax, Expense, MenuItem, Order,
+                     OrderFeedback, PaymentMethod, StaffProfile, Stock)
+
+PAGES = {
+    StaffProfile.ROLE_ADMIN: [('overview', 'Overview'),
+                              ('order', 'Take order'),
+                              ('orders', 'Orders'), ('menu', 'Menu'),
+                              ('team', 'Team'), ('branches', 'Branches'),
+                              ('expenses', 'Expenses'), ('income', 'Income')],
+    StaffProfile.ROLE_MANAGER: [('overview', 'Overview'),
+                                ('order', 'Take order'),
+                                ('orders', 'Orders'), ('menu', 'Menu'),
+                                ('team', 'Team'), ('branches', 'My branch'),
+                                ('expenses', 'Expenses'), ('income', 'Income')],
+    StaffProfile.ROLE_CASHIER: [('order', 'Take order'), ('orders', 'Orders'),
+                                ('menu', 'Menu')],
+    StaffProfile.ROLE_WAITER: [('order', 'Take order'), ('orders', 'Orders')],
+}
+
+
+def staff_profile(request):
+    if not request.user.is_authenticated:
+        return None
+    try:
+        return request.user.profile
+    except (StaffProfile.DoesNotExist, AttributeError):
+        return None
+
+
+def staff_page(view):
+    """Require a signed-in staff profile; pass it as `p`."""
+    @wraps(view)
+    def wrap(request, *a, **kw):
+        p = staff_profile(request)
+        if p is None or not p.on_shift:
+            return redirect('staff_login')
+        return view(request, p, *a, **kw)
+    return wrap
+
+
+def page_context(request, p, page):
+    """Shared context: allowed pages, current page, branch scope (`at`)."""
+    pages = PAGES.get(p.role, PAGES[StaffProfile.ROLE_WAITER])
+    if page not in [name for name, _ in pages]:
+        page = pages[0][0]
+    all_branches = list(Branch.objects.all())
+    if p.sees_all_branches:
+        at = request.GET.get('at') or request.session.get('staff_at') or 'all'
+        if at != 'all' and not any(str(b.id) == str(at) for b in all_branches):
+            at = 'all'
+        scope = all_branches if at == 'all' else \
+            [b for b in all_branches if str(b.id) == str(at)]
+    else:
+        at = str(p.branch_id) if p.branch_id else 'none'
+        scope = [p.branch] if p.branch else []
+    request.session['staff_at'] = at
+    return {
+        'me': {
+            'name': p.user.get_full_name() or p.user.username,
+            'role': p.role, 'role_label': p.get_role_display(),
+            'branch_name': p.branch.name if p.branch else 'All branches',
+            'sees_all': p.sees_all_branches, 'staff_id': p.id,
+            'initial': (p.user.get_full_name() or p.user.username or '?')[0].upper(),
+        },
+        'pages': pages, 'page': page, 'at': at,
+        'at_branches': scope, 'all_branches': all_branches,
+        'hours': list(range(24)),
+    }
+
+
+def _back(request, page, at=None):
+    url = f'/staff/{page}/'
+    scope = at if at is not None else request.session.get('staff_at')
+    params = []
+    if page == 'orders':
+        params += list((request.session.get('orders_filter') or {}).items())
+    if scope and scope != 'all':
+        params.append(('at', scope))
+    if params:
+        url += '?' + urlencode(params)
+    return redirect(url)
+
+
+# ---------- Auth ----------
+
+def staff_index(request):
+    p = staff_profile(request)
+    if p and p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        return redirect('staff_overview')
+    return redirect('staff_orders')
+
+
+def staff_login(request):
+    if staff_profile(request):
+        return redirect('staff_orders')
+    error = ''
+    if request.method == 'POST':
+        user = authenticate(request,
+                            username=request.POST.get('username', '').strip(),
+                            password=request.POST.get('password', ''))
+        p = getattr(user, 'profile', None) if user else None
+        if user and p and p.on_shift:
+            login(request, user)
+            return redirect('staff_overview'
+                            if p.role in (StaffProfile.ROLE_ADMIN,
+                                          StaffProfile.ROLE_MANAGER)
+                            else 'staff_orders')
+        error = 'Invalid username or password'
+    return render(request, 'staff_login.html', {'error': error})
+
+
+@require_POST
+def staff_logout(request):
+    logout(request)
+    return redirect('staff_login')
+
+
+# ---------- Take order (staff-side ordering) ----------
+#
+# Waiters (and other staff) can build an order for a customer who didn't
+# scan a table QR: pick the table, tap items/options, submit. The cart
+# lives in the session keyed by staff user id, separate from the
+# customer-facing cart.
+
+STAFF_ORDER_SESSION = '9one-staff-order'
+
+
+def _order_state(request, p):
+    """(session key, state dict) for this staff member's draft order."""
+    key = f'{STAFF_ORDER_SESSION}-{p.user_id}'
+    state = request.session.get(key)
+    if state is None:
+        state = {'table': None, 'cart': []}
+    return key, state
+
+
+def _order_save(request, key, state):
+    request.session[key] = state
+    request.session.modified = True
+
+
+def _order_context(request, p):
+    """Shared context for the take-order page and its POST actions:
+    (ctx, key, state, table, branch, scope)."""
+    ctx = page_context(request, p, 'order')
+    scope = ctx['at_branches']
+    key, state = _order_state(request, p)
+    table = None
+    if state.get('table'):
+        table = BranchTable.objects.select_related('branch').filter(
+            pk=state['table'], branch__in=scope).first()
+        if table is None:
+            state['table'] = None
+    branch = table.branch if table else (scope[0] if len(scope) == 1 else None)
+    return ctx, key, state, table, branch, scope
+
+
+def _money(cents):
+    return f'${cents / 100:,.2f}'
+
+
+def _is_ajax(request):
+    return request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+
+def _order_cart_ctx(request, p):
+    """Context for the cart sidebar partial (also merged into the page)."""
+    pctx, _, state, table, branch, _ = _order_context(request, p)
+    entries = state.get('cart') or []
+    totals = (customer.cart_totals(request, branch, entries=entries)
+              if branch is not None else
+              {'lines': [], 'subtotal': 0, 'discount': 0, 'tax': 0,
+               'taxes': [], 'total': 0})
+    append_order = None
+    aid = state.get('append')
+    if aid and table is not None:
+        append_order = Order.objects.filter(
+            pk=aid, table=table, paid=False,
+        ).exclude(status=Order.STATUS_DONE).first()
+        if append_order is None:
+            state['append'] = None
+    # Every open order at this table — customer QR orders and staff-taken
+    # ones alike — so the waiter can add extras to any of them.
+    open_orders = []
+    if table is not None:
+        for o in (Order.objects.filter(table=table, paid=False)
+                  .exclude(status=Order.STATUS_DONE)
+                  .select_related('branch')
+                  .order_by('created_at')[:6]):
+            olines = o.lines or []
+            open_orders.append({
+                'order': o,
+                'is_append': append_order is not None
+                            and o.id == append_order.id,
+                'lines': customer.cart_lines(request, branch,
+                                             entries=olines)[:8],
+                'more': len(olines) > 8,
+            })
+    return {
+        'at': pctx['at'],
+        'table': table, 'order_branch': branch,
+        'totals': totals, 'lines': totals['lines'],
+        'cart_count': sum(l['qty'] for l in totals['lines']),
+        'can_order': branch is not None and not branch.paused,
+        'branch_paused': branch is not None and branch.paused,
+        'customer_ordering_off': (branch is not None
+                                  and not branch.customer_ordering),
+        'append_order': append_order, 'open_orders': open_orders,
+        'append_lines': (customer.cart_lines(request, branch,
+                                             entries=append_order.lines)
+                         if append_order else []),
+    }
+
+
+def _cart_reply(request, p):
+    """Ajax cart actions get the re-rendered sidebar; plain posts redirect."""
+    if _is_ajax(request):
+        html = render_to_string('staff_order_cart.html',
+                                _order_cart_ctx(request, p), request=request)
+        return JsonResponse({'ok': True, 'html': html})
+    return redirect('staff_order')
+
+
+def _merge_order_lines(entries):
+    """Merge [{id, choice, qty}] rows (see customer.merge_order_lines)."""
+    return customer.merge_order_lines(entries)
+
+
+def _cart_error(request, message):
+    """Error for a cart action: JSON for ajax, message+redirect otherwise."""
+    if _is_ajax(request):
+        return JsonResponse({'ok': False, 'error': message}, status=400)
+    messages.error(request, message)
+    return redirect('staff_order')
+
+
+@staff_page
+def staff_order(request, p):
+    ctx, key, state, table, branch, scope = _order_context(request, p)
+
+    # Table picker submits here as ?table=<id> ('' clears the selection).
+    if 'table' in request.GET:
+        raw = request.GET['table']
+        if raw == '':
+            state['table'] = None
+            state['append'] = None
+        else:
+            t = BranchTable.objects.filter(pk=raw, branch__in=scope).first()
+            if t is None:
+                messages.error(request, 'Unknown table — pick one from the list.')
+            else:
+                if state.get('table') != t.id:
+                    state['append'] = None   # new table = new order context
+                state['table'] = t.id
+        _order_save(request, key, state)
+        return redirect('staff_order')
+
+    # ?add=<order id> attaches the cart to that table's open order (one
+    # receipt); ?add=0 detaches it so the next submit starts a new order.
+    if 'add' in request.GET:
+        raw = request.GET['add']
+        oid = None
+        if raw not in ('', '0') and state.get('table'):
+            oid = Order.objects.filter(
+                pk=raw, table_id=state['table'], paid=False,
+            ).exclude(status=Order.STATUS_DONE).values_list(
+                'id', flat=True).first()
+            if oid is None:
+                messages.error(request, 'That order is closed or already paid.')
+        state['append'] = oid
+        _order_save(request, key, state)
+        return redirect('staff_order')
+
+    tables = BranchTable.objects.filter(branch__in=scope) \
+        .select_related('branch').order_by('branch__name', 'label')
+
+    cards = []
+    if branch is not None:
+        sold_out = customer.sold_out_slugs(branch)
+        for item in MenuItem.objects.filter(is_available=True) \
+                .prefetch_related('sizes'):
+            groups = customer.option_groups(item)
+            for g in groups:
+                for ch in g['choices']:
+                    e = ch['extra']
+                    ch['extra_label'] = ('' if not e else
+                                         ('+' if e > 0 else '−')
+                                         + _money(abs(e)))
+            choice = customer.default_choice(item)
+            cards.append({
+                'item': item, 'groups': groups,
+                'price': customer.unit_price(item, choice),
+                'sold_out': item.slug in sold_out,
+            })
+    sections = []
+    for cat in sorted({c['item'].category for c in cards}):
+        sections.append({'cat': cat,
+                         'cards': [c for c in cards
+                                   if c['item'].category == cat]})
+    categories = ['All'] + [s['cat'] for s in sections]
+    ctx.update(_order_cart_ctx(request, p))
+    ctx.update({
+        'tables': tables, 'sections': sections, 'categories': categories,
+    })
+    return render(request, 'staff_order.html', ctx)
+
+
+@require_POST
+@staff_page
+def staff_order_add(request, p):
+    _, key, state, table, branch, _ = _order_context(request, p)
+    item = MenuItem.objects.filter(slug=request.POST.get('item'),
+                                   is_available=True).first()
+    if branch is None:
+        return _cart_error(request, 'Choose a table first.')
+    if item is None:
+        return _cart_error(request, 'Item not found.')
+    if branch.paused:
+        return _cart_error(request,
+                           f'{branch.name} is not taking orders right now.')
+    if item.slug in customer.sold_out_slugs(branch):
+        return _cart_error(request,
+                           f'{item.name} is sold out at {branch.name}.')
+    groups = customer.option_groups(item)
+    choice = {}
+    for i, g in enumerate(groups):
+        allowed = {c['value'] for c in g['choices']}
+        v = (request.POST.get(f'g{i}') or '').strip()[:30]
+        choice[g['name']] = (v if v in allowed else
+                             next(c['value'] for c in g['choices']
+                                  if c['selected']))
+    try:
+        qty = max(1, min(20, int(request.POST.get('qty') or 1)))
+    except (TypeError, ValueError):
+        qty = 1
+    cart = state.setdefault('cart', [])
+    text = customer.describe(choice)
+    for line in cart:
+        if (line.get('id') == item.slug
+                and customer.describe(line.get('choice')) == text):
+            line['qty'] = min(20, int(line.get('qty') or 1) + qty)
+            break
+    else:
+        cart.append({'id': item.slug, 'choice': choice, 'qty': qty})
+    _order_save(request, key, state)
+    if _is_ajax(request):
+        html = render_to_string('staff_order_cart.html',
+                                _order_cart_ctx(request, p), request=request)
+        return JsonResponse({'ok': True, 'html': html, 'item': item.name})
+    messages.success(request, f'{item.name} added')
+    return redirect('staff_order')
+
+
+@require_POST
+@staff_page
+def staff_order_update(request, p):
+    """Adjust a cart line's quantity; qty < 1 removes it. Lines are matched
+    by slug + option text so hidden/deleted items can't shift indexes."""
+    _, key, state, _, _, _ = _order_context(request, p)
+    cart = state.get('cart') or []
+    slug = request.POST.get('item', '')
+    text = request.POST.get('choice', '')
+    line = next((l for l in cart
+                 if l.get('id') == slug
+                 and customer.describe(l.get('choice')) == text), None)
+    if line is not None:
+        try:
+            qty = int(request.POST.get('qty') or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if qty < 1:
+            cart.remove(line)
+        else:
+            line['qty'] = min(20, qty)
+        _order_save(request, key, state)
+    return _cart_reply(request, p)
+
+
+@require_POST
+@staff_page
+def staff_order_clear(request, p):
+    _, key, state, _, _, _ = _order_context(request, p)
+    state['cart'] = []
+    _order_save(request, key, state)
+    return _cart_reply(request, p)
+
+
+@require_POST
+@staff_page
+def staff_order_submit(request, p):
+    """Create the Order from the staff cart and send it to the kitchen."""
+    _, key, state, table, branch, _ = _order_context(request, p)
+    cart = state.get('cart') or []
+    if branch is None:
+        messages.error(request, 'Choose a table first.')
+    elif branch.paused:
+        messages.error(request, f'{branch.name} is not taking orders right now.')
+    elif not cart:
+        messages.error(request, 'Add at least one item to the order.')
+    else:
+        totals = customer.cart_totals(request, branch, entries=cart)
+        lines = totals['lines']
+        gone = next((l for l in lines if l['sold_out']), None)
+        if gone:
+            messages.error(request,
+                           f'{gone["name"]} is sold out at {branch.name}.')
+        else:
+            # If the waiter attached this cart to the table's open order,
+            # merge the new lines into it — same order number, one receipt.
+            aid = state.get('append')
+            target = (Order.objects.filter(
+                pk=aid, table=table, branch=branch, paid=False)
+                .exclude(status=Order.STATUS_DONE).first()
+                if aid and table is not None else None)
+            if aid and target is None:
+                state['append'] = None
+                _order_save(request, key, state)
+            if target is not None:
+                tagged = [dict(e, fresh=int(e.get('qty') or 1))
+                          for e in cart]
+                merged = _merge_order_lines(list(target.lines or [])
+                                            + tagged)
+                mtotals = customer.cart_totals(request, branch,
+                                               entries=merged)
+                fresh_map = {(e['id'], customer.describe(e['choice'])):
+                             int(e.get('fresh') or 0) for e in merged}
+                target.lines = []
+                for l in mtotals['lines']:
+                    row = {'id': l['id'], 'choice': l['choice'],
+                           'qty': l['qty']}
+                    f = fresh_map.get(
+                        (l['id'], customer.describe(l['choice'])))
+                    if f:
+                        row['fresh'] = f
+                    target.lines.append(row)
+                target.total = mtotals['total']
+                target.tax = mtotals['tax']
+                target.tax_lines = mtotals['taxes']
+                target.save(update_fields=['lines', 'total', 'tax',
+                                           'tax_lines'])
+                state['cart'] = []
+                _order_save(request, key, state)
+                messages.success(
+                    request,
+                    f'Order #{target.number} updated — extras added '
+                    f'({len(lines)} new line{"s" if len(lines) != 1 else ""}).')
+                return redirect('staff_orders')
+            number = (Order.objects.aggregate(m=Max('number'))['m']
+                      or 1000) + 1
+            name = request.POST.get('name', '').strip()[:80] or 'Guest'
+            Order.objects.create(
+                number=number, branch=branch, table=table, customer=name,
+                lines=[{'id': l['id'], 'choice': l['choice'], 'qty': l['qty']}
+                       for l in lines],
+                total=totals['total'], tax=totals['tax'],
+                tax_lines=totals['taxes'],
+                actors={'0': {'by': p.user.get_full_name() or p.user.username,
+                              'at': timezone.now().isoformat()}})
+            state['cart'] = []
+            _order_save(request, key, state)
+            where = f' · Table {table.label}' if table else ''
+            messages.success(request,
+                             f'Order #{number} sent to the kitchen{where}.')
+            return redirect('staff_orders')
+    return redirect('staff_order')
+
+
+# ---------- Orders ----------
+
+ORDER_FILTER_KEYS = ('range', 'date_from', 'date_to')
+
+
+def _orders_window(rng, date_from, date_to):
+    """(start, end) aware datetimes bounding the orders date filter."""
+    now = timezone.localtime()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if rng == 'yesterday':
+        return today - timedelta(days=1), today
+    if rng == 'all':
+        return None, None
+    if rng == 'custom':
+        try:
+            d1 = datetime.date.fromisoformat(date_from or '')
+            d2 = datetime.date.fromisoformat(date_to or date_from or '')
+        except ValueError:
+            d1 = d2 = now.date()
+        if d2 < d1:
+            d1, d2 = d2, d1
+        start = datetime.datetime.combine(d1, datetime.time.min)
+        end = datetime.datetime.combine(d2 + timedelta(days=1), datetime.time.min)
+        return timezone.make_aware(start), timezone.make_aware(end)
+    return today, today + timedelta(days=1)
+
+
+@staff_page
+def staff_orders(request, p):
+    ctx = page_context(request, p, 'orders')
+    scope = ctx['at_branches']
+    filt = request.session.get('orders_filter')
+    if filt is None or any(k in request.GET for k in ORDER_FILTER_KEYS):
+        filt = {k: request.GET[k] for k in ORDER_FILTER_KEYS if request.GET.get(k)}
+        request.session['orders_filter'] = filt
+    rng = filt.get('range', 'today')
+    start, end = _orders_window(rng, filt.get('date_from', ''),
+                                filt.get('date_to', ''))
+    qs = Order.objects.select_related('branch', 'table')
+    if not (p.sees_all_branches and ctx['at'] == 'all'):
+        qs = qs.filter(branch__in=scope)
+    if start:
+        qs = qs.filter(created_at__gte=start)
+    if end:
+        qs = qs.filter(created_at__lt=end)
+    orders = sorted(qs, key=lambda o: o.created_at)
+    open_orders = [o for o in orders if o.status != Order.STATUS_DONE]
+    done_orders = [o for o in orders if o.status == Order.STATUS_DONE]
+    paid_orders = [o for o in orders if o.paid]
+    earned = sum(o.total for o in paid_orders)
+    items_sold = sum(l.get('qty') or 1 for o in orders for l in o.lines)
+    # Revenue KPIs are for cash-handling roles; waiters just work the queue.
+    ctx['show_kpis'] = p.role != StaffProfile.ROLE_WAITER
+    ctx['kpis'] = {
+        'earned': earned,
+        'dues': sum(o.total for o in orders if not o.paid),
+        'orders': len(orders),
+        'open': len(open_orders),
+        'items': items_sold,
+        'avg': round(earned / len(paid_orders)) if paid_orders else 0,
+    }
+    items = {i.slug: i for i in MenuItem.objects.all()}
+    now = timezone.now()
+    columns = [
+        {'title': 'New', 'dot': 'bg-gold', 'next': 'Start preparing', 'items': []},
+        {'title': 'Preparing', 'dot': 'bg-forest-light', 'next': 'Mark as ready', 'items': []},
+        {'title': 'Ready', 'dot': 'bg-emerald-500', 'next': 'Hand over', 'items': []},
+    ]
+    for o in open_orders:
+        col = columns[min(o.status, 2)]
+        # Split each line into what was on the original order vs what a
+        # waiter added later ('fresh'), so the card shows both clearly.
+        lines, added = [], []
+        for l in o.lines:
+            qty = l.get('qty', 1)
+            fresh = min(qty, l.get('fresh') or 0)
+            name = (items[l['id']].name if l.get('id') in items
+                    else 'Removed item')
+            choice = ', '.join((l.get('choice') or {}).values())
+            if qty - fresh:
+                lines.append({'qty': qty - fresh, 'name': name,
+                              'choice': choice})
+            if fresh:
+                added.append({'qty': fresh, 'name': name,
+                              'choice': choice})
+        col['items'].append({
+            'order': o, 'lines': lines, 'added': added,
+            'mins': max(0, int((now - o.created_at).total_seconds() // 60)),
+            'is_new': o.status == Order.STATUS_NEW,
+        })
+    ctx['columns'] = columns
+    # Completed list is LIFO: newest handover on top.
+    ctx['done_orders'] = [{
+        'order': o,
+        'when': timezone.localtime(o.created_at).strftime('%d %b, %H:%M'),
+    } for o in sorted(done_orders, key=lambda o: o.created_at,
+                     reverse=True)[:100]]
+    ctx['order_range'] = rng
+    ctx['order_range_label'] = {
+        'today': 'today', 'yesterday': 'yesterday',
+        'all': 'all time',
+    }.get(rng, 'selected dates')
+    ctx['date_from'] = filt.get('date_from', '')
+    ctx['date_to'] = filt.get('date_to', '')
+    return render(request, 'staff_orders.html', ctx)
+
+
+@require_POST
+@staff_page
+def staff_order_advance(request, p, number):
+    ctx = page_context(request, p, 'orders')
+    scope_ids = [b.id for b in ctx['at_branches']]
+    o = Order.objects.filter(number=number, branch_id__in=scope_ids).first()
+    if o is not None:
+        new_status = (Order.STATUS_DONE if o.status >= Order.STATUS_READY
+                      else o.status + 1)
+        actors = dict(o.actors or {})
+        actors[str(new_status)] = {
+            'by': p.user.get_full_name() or p.user.username,
+            'at': timezone.now().isoformat()}
+        o.actors = actors
+        o.status = new_status
+        o.save(update_fields=['status', 'actors'])
+    return _back(request, 'orders')
+
+
+@staff_page
+def staff_order_receipt(request, p, number):
+    """Thermal-style receipt for one order (cashier print view)."""
+    ctx = page_context(request, p, 'orders')
+    scope_ids = [b.id for b in ctx['at_branches']]
+    o = Order.objects.select_related('branch', 'table').filter(
+        number=number, branch_id__in=scope_ids).first()
+    if o is None:
+        return redirect('staff_orders')
+    items = {i.slug: i for i in MenuItem.objects.all()}
+    lines = []
+    for l in o.lines:
+        item = items.get(l.get('id'))
+        choice = l.get('choice') or {}
+        qty = max(1, int(l.get('qty') or 1))
+        unit = customer.unit_price(item, choice) if item else 0
+        lines.append({
+            'name': item.name if item else 'Removed item',
+            'choice': customer.describe(choice),
+            'qty': qty, 'unit': unit, 'total': unit * qty,
+        })
+    lines_total = sum(l['total'] for l in lines)
+    pay_url = request.build_absolute_uri(f'/pay/{o.number}/') if not o.paid else None
+    total_slsh = f'{customer.slsh_rounded(o.total, o.branch.usd_to_slsh):,.0f}'
+    pay_merchants = []
+    seen = set()
+    for pm in customer.payment_methods_for(o.branch):
+        merch = pm.merchant or o.branch.merchant
+        if merch not in seen:
+            seen.add(merch)
+            pay_merchants.append({'name': pm.name, 'merchant': merch})
+    return render(request, 'staff_receipt.html', {
+        'order': o,
+        'lines': lines,
+        'lines_total': lines_total,
+        # total = subtotal - discount + tax  →  discount = lines_total + tax - total
+        'discount': max(0, lines_total + o.tax - o.total),
+        'when': timezone.localtime(o.created_at),
+        'pay_qr': mark_safe(customer.qr_svg(pay_url)) if pay_url else None,
+        'total_slsh': total_slsh,
+        'pay_merchants': pay_merchants,
+    })
+
+
+@require_POST
+@staff_page
+def staff_order_paid(request, p, number):
+    """Cashier marks an order as paid — counts as earned revenue."""
+    if p.role == StaffProfile.ROLE_WAITER:
+        messages.error(request, 'Waiters cannot mark orders as paid')
+        return _back(request, 'orders')
+    ctx = page_context(request, p, 'orders')
+    scope_ids = [b.id for b in ctx['at_branches']]
+    o = Order.objects.filter(number=number, branch_id__in=scope_ids).first()
+    if o is not None and not o.paid:
+        o.paid = True
+        o.save(update_fields=['paid'])
+        messages.success(request, f'Order #{o.number} marked as paid')
+    return _back(request, 'orders')
+
+
+# ---------- Overview ----------
+
+@staff_page
+def staff_overview(request, p):
+    ctx = page_context(request, p, 'overview')
+    branches = ctx['at_branches']
+    ids = [b.id for b in branches]
+    today = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+    week_ago = today - timedelta(days=6)
+    todays = Order.objects.filter(branch_id__in=ids, created_at__gte=today)
+    paid_today = todays.filter(paid=True)
+    sales = paid_today.aggregate(s=Sum('total'))['s'] or 0
+    count = todays.count()
+    paid_count = paid_today.count()
+
+    daily = {d.date(): 0 for d in
+             (week_ago + timedelta(days=i) for i in range(7))}
+    for o in Order.objects.filter(branch_id__in=ids, created_at__gte=week_ago,
+                                  paid=True).only('total', 'created_at'):
+        key = timezone.localtime(o.created_at).date()
+        if key in daily:
+            daily[key] += o.total
+
+    sold = {}
+    items = {i.slug: i for i in MenuItem.objects.all()}
+    for o in todays.only('lines'):
+        for l in o.lines:
+            sold[l.get('id')] = sold.get(l.get('id'), 0) + (l.get('qty') or 1)
+    top = sorted(sold.items(), key=lambda kv: -kv[1])[:5]
+
+    by_branch = []
+    if p.sees_all_branches and ctx['at'] == 'all':
+        for b in Branch.objects.all():
+            own = Order.objects.filter(branch=b, created_at__gte=today)
+            by_branch.append({
+                'name': b.name, 'orders': own.count(),
+                'open': own.exclude(status=Order.STATUS_DONE).count(),
+                'sales': own.filter(paid=True).aggregate(s=Sum('total'))['s'] or 0})
+
+    daily_vals = [daily[k] for k in sorted(daily)]
+    daily_max = max(daily_vals) or 1
+    ctx.update({
+        'sales_today': sales, 'orders_today': count,
+        'avg_order': round(sales / paid_count) if paid_count else 0,
+        'open_orders': Order.objects.filter(branch_id__in=ids)
+        .exclude(status=Order.STATUS_DONE).count(),
+        'chart': [{
+            'label': timezone.localtime(week_ago + timedelta(days=i)).strftime('%a'),
+            'dollars': round(v / 100),
+            'height': round(v / daily_max * 75),
+            'today': i == 6,
+        } for i, v in enumerate(daily_vals)],
+        'top': [{'name': items[s].name if s in items else s, 'qty': q}
+                for s, q in top],
+        'by_branch': by_branch,
+    })
+    fb_qs = (OrderFeedback.objects
+             .filter(order__branch__in=branches)
+             .select_related('order__branch').order_by('-created_at'))
+    stats = fb_qs.aggregate(avg=Avg('rating'), n=Count('id'))
+    ctx['feedback'] = [{
+        'order': f.order.number, 'branch': f.order.branch.name,
+        'stars': '★' * f.rating + '☆' * (5 - f.rating),
+        'text': f.text, 'when': f.created_at,
+    } for f in fb_qs[:10]]
+    ctx['feedback_avg'] = stats['avg']
+    ctx['feedback_count'] = stats['n']
+    return render(request, 'staff_overview.html', ctx)
+
+
+# ---------- Income statement ----------
+
+INCOME_FILTER_KEYS = ('range', 'date_from', 'date_to')
+
+
+@staff_page
+def staff_income(request, p):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        return redirect('staff_orders')
+    ctx = page_context(request, p, 'income')
+    filt = request.session.get('income_filter')
+    if filt is None or any(k in request.GET for k in INCOME_FILTER_KEYS):
+        filt = {k: request.GET[k] for k in INCOME_FILTER_KEYS if request.GET.get(k)}
+        request.session['income_filter'] = filt
+    rng = filt.get('range', 'today')
+    start, end = _orders_window(rng, filt.get('date_from', ''),
+                                filt.get('date_to', ''))
+    branches = ctx['at_branches']
+    orders = Order.objects.filter(paid=True, branch__in=branches)
+    expenses = Expense.objects.filter(branch__in=branches)
+    if start:
+        orders = orders.filter(created_at__gte=start)
+        expenses = expenses.filter(
+            spent_on__gte=timezone.localtime(start).date())
+    if end:
+        orders = orders.filter(created_at__lt=end)
+        expenses = expenses.filter(
+            spent_on__lt=timezone.localtime(end).date())
+    order_rows = list(orders.only('total', 'tax_lines'))
+    revenue = sum(o.total for o in order_rows)
+    tax_by_name = {}
+    for o in order_rows:
+        for tl in o.tax_lines or []:
+            name = tl.get('name') or 'Tax'
+            tax_by_name[name] = tax_by_name.get(name, 0) + (tl.get('amount') or 0)
+    expense_total = sum(e.amount for e in expenses.only('amount'))
+    by_cat = {}
+    for e in expenses.only('category', 'custom_category', 'amount'):
+        label = (e.custom_category or
+                 dict(Expense.CATEGORY_CHOICES).get(e.category, e.category))
+        by_cat[label] = by_cat.get(label, 0) + e.amount
+    ctx.update({
+        'income_range': rng,
+        'income_range_label': {
+            'today': 'today', 'yesterday': 'yesterday',
+            'all': 'all time',
+        }.get(rng, 'selected dates'),
+        'date_from': filt.get('date_from', ''),
+        'date_to': filt.get('date_to', ''),
+        'revenue': revenue,
+        'expense_total': expense_total,
+        'net': revenue - expense_total,
+        'tax_by_name': sorted(tax_by_name.items(), key=lambda kv: -kv[1]),
+        'tax_total': sum(tax_by_name.values()),
+        'by_category': sorted(by_cat.items(), key=lambda kv: -kv[1]),
+    })
+    if p.sees_all_branches and ctx['at'] == 'all':
+        rows = []
+        for b in Branch.objects.all():
+            oq = Order.objects.filter(paid=True, branch=b)
+            eq = Expense.objects.filter(branch=b)
+            if start:
+                oq = oq.filter(created_at__gte=start)
+                eq = eq.filter(spent_on__gte=timezone.localtime(start).date())
+            if end:
+                oq = oq.filter(created_at__lt=end)
+                eq = eq.filter(spent_on__lt=timezone.localtime(end).date())
+            r_ = sum(o.total for o in oq.only('total'))
+            x_ = sum(e.amount for e in eq.only('amount'))
+            rows.append({'name': b.name, 'revenue': r_,
+                         'expenses': x_, 'net': r_ - x_})
+        ctx['by_branch'] = rows
+    return render(request, 'staff_income.html', ctx)
+
+
+# ---------- Expenses ----------
+
+def _expense_scope(request, p, ctx):
+    """Queryset of expenses visible to this staff member."""
+    qs = Expense.objects.select_related('branch', 'created_by')
+    if p.role == StaffProfile.ROLE_MANAGER:
+        return qs.filter(branch=p.branch)
+    return qs.filter(branch__in=ctx['at_branches'])
+
+
+@staff_page
+def staff_expenses(request, p):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        return redirect('staff_orders')
+    ctx = page_context(request, p, 'expenses')
+    expenses = list(_expense_scope(request, p, ctx)[:300])
+    ctx.update({
+        'expenses': expenses,
+        'expenses_total': sum(e.amount for e in expenses),
+        'categories': Expense.CATEGORY_CHOICES,
+        'form_branches': (ctx['all_branches'] if p.role == StaffProfile.ROLE_ADMIN
+                          else []),
+    })
+    return render(request, 'staff_expenses.html', ctx)
+
+
+@require_POST
+@staff_page
+def staff_expense_add(request, p):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'expenses')
+    if p.role == StaffProfile.ROLE_MANAGER:
+        branch = p.branch
+    else:
+        branch = Branch.objects.filter(pk=request.POST.get('branch')).first()
+    if branch is None:
+        messages.error(request, 'Choose a branch for this expense')
+        return _back(request, 'expenses')
+    try:
+        amount = int(round(float(request.POST.get('amount', 0)) * 100))
+    except (TypeError, ValueError):
+        amount = 0
+    if not 1 <= amount <= 100000000:
+        messages.error(request, 'Enter a valid amount')
+        return _back(request, 'expenses')
+    category = request.POST.get('category')
+    if category not in dict(Expense.CATEGORY_CHOICES):
+        category = Expense.CATEGORY_OTHER
+    custom_category = ''
+    if category == Expense.CATEGORY_OTHER:
+        custom_category = request.POST.get('custom', '').strip()[:40]
+    try:
+        spent_on = datetime.date.fromisoformat(request.POST.get('date') or '')
+    except ValueError:
+        spent_on = timezone.localdate()
+    Expense.objects.create(
+        branch=branch, category=category, custom_category=custom_category,
+        amount=amount,
+        note=request.POST.get('note', '').strip()[:200],
+        spent_on=spent_on, created_by=p.user)
+    messages.success(request, f'Expense of ${amount / 100:,.2f} recorded')
+    return _back(request, 'expenses')
+
+
+@require_POST
+@staff_page
+def staff_expense_delete(request, p, expense_id):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'expenses')
+    e = get_object_or_404(Expense, pk=expense_id)
+    if p.role == StaffProfile.ROLE_MANAGER and e.branch_id != p.branch_id:
+        messages.error(request, 'That expense belongs to another branch')
+        return _back(request, 'expenses')
+    e.delete()
+    messages.success(request, 'Expense deleted')
+    return _back(request, 'expenses')
+
+
+# ---------- Menu ----------
+
+def _stock_branch(request, p, ctx):
+    """Which branch's stock flags the menu page manages."""
+    if not p.sees_all_branches:
+        return p.branch
+    at = ctx['at']
+    if at != 'all':
+        return next((b for b in ctx['at_branches'] if str(b.id) == str(at)), None)
+    menu_at = request.session.get('staff_menu_at')
+    branches = ctx['all_branches']
+    b = next((b for b in branches if str(b.id) == str(menu_at)), None)
+    return b or (branches[0] if branches else None)
+
+
+def _can_manage_menu(p):
+    return p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER)
+
+
+@staff_page
+def staff_menu(request, p):
+    ctx = page_context(request, p, 'menu')
+    if request.GET.get('menu_at'):
+        request.session['staff_menu_at'] = request.GET['menu_at']
+    if p.role == StaffProfile.ROLE_WAITER:
+        return redirect('staff_orders')
+    stock_branch = _stock_branch(request, p, ctx)
+    stock = {(s.item_id, s.branch_id): s.sold_out
+             for s in Stock.objects.filter(branch__in=ctx['all_branches'])}
+    items = []
+    for i in MenuItem.objects.all():
+        items.append({
+            'item': i,
+            'hidden': not i.is_available,
+            'sold_out': stock.get((i.id, stock_branch.id), False) if stock_branch else False,
+        })
+    ctx.update({
+        'items': items, 'stock_branch': stock_branch,
+        'can_price': _can_manage_menu(p),
+        'can_stock': p.role != StaffProfile.ROLE_WAITER,
+        'stock_branches': ctx['all_branches'] if p.sees_all_branches else [],
+        'menu_at': str(stock_branch.id) if stock_branch else '',
+    })
+    return render(request, 'staff_menu.html', ctx)
+
+
+@require_POST
+@staff_page
+def staff_stock(request, p):
+    if p.role == StaffProfile.ROLE_WAITER:
+        messages.error(request, 'Waiters cannot change availability')
+        return _back(request, 'menu')
+    branch_id = request.POST.get('branch')
+    branch = None
+    if p.sees_all_branches:
+        branch = Branch.objects.filter(pk=branch_id).first() if branch_id else None
+    elif p.branch_id:
+        branch = p.branch
+    item = MenuItem.objects.filter(slug=request.POST.get('item')).first()
+    if branch and item:
+        s, _ = Stock.objects.get_or_create(branch=branch, item=item)
+        s.sold_out = request.POST.get('sold_out') == '1'
+        s.save()
+        request.session['staff_menu_at'] = str(branch.id)
+    return _back(request, 'menu')
+
+
+@require_POST
+@staff_page
+def staff_price(request, p, slug):
+    if not _can_manage_menu(p):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'menu')
+    try:
+        price = int(round(float(request.POST.get('price', 0)) * 100))
+    except (TypeError, ValueError):
+        price = 0
+    item = MenuItem.objects.filter(slug=slug).first()
+    if item and 50 <= price <= 99999:
+        item.price = price
+        item.save(update_fields=['price'])
+        messages.success(request, 'Price updated')
+    return _back(request, 'menu')
+
+
+@staff_page
+def staff_item_new(request, p):
+    if not _can_manage_menu(p):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'menu')
+    if request.method == 'GET':
+        ctx = page_context(request, p, 'menu')
+        ctx['categories'] = sorted(MenuItem.objects.values_list(
+            'category', flat=True).distinct())
+        return render(request, 'staff_item_form.html', ctx)
+    name = request.POST.get('name', '').strip()
+    if name:
+        slug = ''.join(c if c.isalnum() else '-' for c in name.lower()).strip('-')[:40]
+        base, n = slug, 2
+        while MenuItem.objects.filter(slug=slug).exists():
+            slug = f'{base}-{n}'
+            n += 1
+        try:
+            price = max(50, min(99999, int(round(float(request.POST.get('price', 0)) * 100))))
+        except (TypeError, ValueError):
+            price = 1500
+        cat = request.POST.get('cat') or 'Tea & Cold Drinks'
+        MenuItem.objects.create(
+            slug=slug, name=name[:80], category=cat[:40], price=price,
+            description=request.POST.get('desc', '').strip()[:250],
+            image=request.POST.get('image', '').strip()[:500],
+            thumbnail=request.FILES.get('thumbnail') or None,
+            art='glass', color='#A8324A', opt='none')
+        messages.success(request, f'{name} added to the menu')
+    return _back(request, 'menu')
+
+
+@staff_page
+def staff_item_edit(request, p, slug):
+    """Edit a menu item's details; the slug stays fixed because order
+    lines reference items by slug."""
+    if not _can_manage_menu(p):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'menu')
+    item = get_object_or_404(MenuItem, slug=slug)
+    if request.method == 'GET':
+        ctx = page_context(request, p, 'menu')
+        ctx['item'] = item
+        ctx['categories'] = sorted(MenuItem.objects.values_list(
+            'category', flat=True).distinct())
+        return render(request, 'staff_item_edit.html', ctx)
+    name = request.POST.get('name', '').strip()
+    if not name:
+        messages.error(request, 'Name is required')
+        return redirect('staff_item_edit', slug=slug)
+    try:
+        price = max(50, min(99999,
+                            int(round(float(request.POST.get('price', 0)) * 100))))
+    except (TypeError, ValueError):
+        price = item.price
+    item.name = name[:80]
+    item.category = (request.POST.get('cat') or item.category)[:40]
+    item.price = price
+    item.description = request.POST.get('desc', '').strip()[:250]
+    item.image = request.POST.get('image', '').strip()[:500]
+    thumb = request.FILES.get('thumbnail')
+    if thumb:
+        item.thumbnail = thumb
+    item.is_available = request.POST.get('available') == 'on'
+    item.save()
+    messages.success(request, f'{item.name} updated')
+    return _back(request, 'menu')
+
+
+@require_POST
+@staff_page
+def staff_item_delete(request, p, slug):
+    """Hide an item from the customer menu (restorable) — a hard delete
+    would break order history that references the slug."""
+    if not _can_manage_menu(p):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'menu')
+    item = get_object_or_404(MenuItem, slug=slug)
+    item.is_available = not item.is_available
+    item.save(update_fields=['is_available'])
+    messages.success(request, f'{item.name} '
+                     + ('hidden from the menu' if not item.is_available
+                        else 'restored to the menu'))
+    return _back(request, 'menu')
+
+
+# ---------- Team ----------
+
+@staff_page
+def staff_team(request, p):
+    ctx = page_context(request, p, 'team')
+    if p.role == StaffProfile.ROLE_WAITER or p.role == StaffProfile.ROLE_CASHIER:
+        return redirect('staff_orders' if p.role == StaffProfile.ROLE_WAITER else 'staff_menu')
+    qs = StaffProfile.objects.select_related('user', 'branch')
+    if not p.sees_all_branches:
+        qs = qs.filter(branch=p.branch)
+    at = request.GET.get('at')
+    if p.sees_all_branches and at and at != 'all':
+        qs = qs.filter(branch_id=at)
+    ctx['staff'] = [{
+        'id': s.id, 'name': s.user.get_full_name() or s.user.username,
+        'role': s.role, 'role_label': s.get_role_display(),
+        'branch': s.branch_id,
+        'branch_name': s.branch.name if s.branch else 'All branches',
+        'on_shift': s.on_shift,
+    } for s in qs]
+    ctx['can_manage'] = p.role in (StaffProfile.ROLE_ADMIN,
+                                   StaffProfile.ROLE_MANAGER)
+    return render(request, 'staff_team.html', ctx)
+
+
+@staff_page
+def staff_member_new(request, p):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'team')
+    is_manager = p.role == StaffProfile.ROLE_MANAGER
+    if request.method == 'GET':
+        ctx = page_context(request, p, 'team')
+        ctx['is_manager'] = is_manager
+        return render(request, 'staff_member_form.html', ctx)
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+    name = request.POST.get('name', '').strip()
+    role = request.POST.get('role')
+    if not username or not password:
+        messages.error(request, 'Username and password are required')
+    elif len(password) < 6:
+        messages.error(request, 'Password must be at least 6 characters')
+    elif role not in dict(StaffProfile.ROLE_CHOICES):
+        messages.error(request, 'Unknown role')
+    elif is_manager and role == StaffProfile.ROLE_ADMIN:
+        messages.error(request, 'Managers cannot create admins')
+    elif User.objects.filter(username=username).exists():
+        messages.error(request, 'That username is taken')
+    else:
+        if is_manager:
+            branch = p.branch
+            if branch is None:
+                messages.error(request, 'No branch assigned to your account')
+                return _back(request, 'team')
+        elif role != StaffProfile.ROLE_ADMIN:
+            branch = Branch.objects.filter(pk=request.POST.get('branch')).first()
+            if branch is None:
+                messages.error(request, 'Choose a branch for this staff member')
+                return _back(request, 'team')
+        else:
+            branch = None
+        first, _, last = name.partition(' ')
+        user = User.objects.create_user(username=username, password=password,
+                                        first_name=first, last_name=last)
+        StaffProfile.objects.create(user=user, role=role, branch=branch)
+        messages.success(request, f'{name or username} added')
+    return _back(request, 'team')
+
+
+@staff_page
+def staff_member_edit(request, p, staff_id):
+    """Admin edits a team member's details; an optional new password
+    resets a forgotten one."""
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'team')
+    is_manager = p.role == StaffProfile.ROLE_MANAGER
+    s = get_object_or_404(StaffProfile.objects.select_related('user', 'branch'),
+                          pk=staff_id)
+    if is_manager and (s.branch_id != p.branch_id
+                       or s.role == StaffProfile.ROLE_ADMIN):
+        messages.error(request, 'You can only manage staff in your own branch')
+        return _back(request, 'team')
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        username = request.POST.get('username', '').strip()
+        role = request.POST.get('role')
+        password = request.POST.get('password', '')
+        user = s.user
+        error = None
+        if not name or not username:
+            error = 'Name and username are required'
+        elif role not in dict(StaffProfile.ROLE_CHOICES):
+            error = 'Unknown role'
+        elif is_manager and role == StaffProfile.ROLE_ADMIN:
+            error = 'Managers cannot assign the admin role'
+        elif p.role == StaffProfile.ROLE_ADMIN and s.user_id == p.user_id \
+                and role != StaffProfile.ROLE_ADMIN:
+            error = "You can't remove your own admin role"
+        elif User.objects.exclude(pk=user.pk).filter(username=username).exists():
+            error = 'That username is taken'
+        elif password and len(password) < 6:
+            error = 'Password must be at least 6 characters'
+        elif role != StaffProfile.ROLE_ADMIN and not is_manager and \
+                not Branch.objects.filter(pk=request.POST.get('branch')).exists():
+            error = 'Choose a branch for this staff member'
+        if error:
+            messages.error(request, error)
+        else:
+            first, _, last = name.partition(' ')
+            user.first_name, user.last_name = first, last
+            user.username = username
+            if password:
+                user.set_password(password)
+            user.save()
+            s.role = role
+            s.branch = (p.branch if is_manager else
+                        (Branch.objects.filter(pk=request.POST.get('branch')).first()
+                         if role != StaffProfile.ROLE_ADMIN else None))
+            s.on_shift = request.POST.get('on_shift') == 'on'
+            s.save()
+            messages.success(request, f'{name} updated'
+                             + (' · password reset' if password else ''))
+            return _back(request, 'team')
+    ctx = page_context(request, p, 'team')
+    ctx.update({
+        'member': s,
+        'm_name': s.user.get_full_name() or s.user.username,
+        'm_username': s.user.username,
+        'roles': ([r for r in StaffProfile.ROLE_CHOICES
+                   if r[0] != StaffProfile.ROLE_ADMIN] if is_manager
+                  else StaffProfile.ROLE_CHOICES),
+        'is_manager': is_manager,
+    })
+    return render(request, 'staff_member_edit.html', ctx)
+
+
+@require_POST
+@staff_page
+def staff_member_update(request, p, staff_id):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'team')
+    is_manager = p.role == StaffProfile.ROLE_MANAGER
+    s = get_object_or_404(StaffProfile, pk=staff_id)
+    if is_manager and (s.branch_id != p.branch_id
+                       or s.role == StaffProfile.ROLE_ADMIN):
+        messages.error(request, 'You can only manage staff in your own branch')
+        return _back(request, 'team')
+    field = request.POST.get('field')
+    if field == 'role' and s.user_id != p.user_id:
+        role = request.POST.get('value')
+        if role in dict(StaffProfile.ROLE_CHOICES) and \
+                not (is_manager and role == StaffProfile.ROLE_ADMIN):
+            s.role = role
+            s.save(update_fields=['role'])
+    elif field == 'branch':
+        if is_manager:
+            s.branch = p.branch
+        else:
+            value = request.POST.get('value')
+            s.branch = Branch.objects.filter(pk=value).first() if value else None
+        s.save(update_fields=['branch'])
+    elif field == 'on_shift':
+        s.on_shift = request.POST.get('value') == '1'
+        s.save(update_fields=['on_shift'])
+    return _back(request, 'team')
+
+
+@require_POST
+@staff_page
+def staff_member_delete(request, p, staff_id):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'team')
+    is_manager = p.role == StaffProfile.ROLE_MANAGER
+    s = get_object_or_404(StaffProfile, pk=staff_id)
+    if is_manager and (s.branch_id != p.branch_id
+                       or s.role == StaffProfile.ROLE_ADMIN):
+        messages.error(request, 'You can only manage staff in your own branch')
+        return _back(request, 'team')
+    if s.user_id == p.user_id:
+        messages.error(request, "You can't delete your own account")
+    elif s.role == StaffProfile.ROLE_ADMIN and not StaffProfile.objects.filter(
+            role=StaffProfile.ROLE_ADMIN).exclude(pk=s.pk).exists():
+        messages.error(request, 'Cannot delete the last admin')
+    else:
+        name = s.user.get_full_name() or s.user.username
+        s.user.delete()
+        messages.success(request, f'{name} deleted')
+    return _back(request, 'team')
+
+
+# ---------- Branches ----------
+
+def _can_manage_branch(p, branch):
+    """Admins manage every branch; managers only their own."""
+    return (p.role == StaffProfile.ROLE_ADMIN or
+            (p.role == StaffProfile.ROLE_MANAGER and p.branch_id == branch.id))
+
+
+@staff_page
+def staff_branches(request, p):
+    ctx = page_context(request, p, 'branches')
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        return redirect('staff_orders')
+    qs = Branch.objects.prefetch_related('tables')
+    if p.role == StaffProfile.ROLE_MANAGER:
+        qs = qs.filter(pk=p.branch_id)
+    ctx['branches'] = qs
+    ctx['can_add'] = p.role == StaffProfile.ROLE_ADMIN
+    return render(request, 'staff_branches.html', ctx)
+
+
+def _branch_fields(request):
+    try:
+        return {
+            'name': request.POST.get('name', '').strip()[:60],
+            'area': request.POST.get('area', '').strip()[:120],
+            'open_hour': int(request.POST.get('open', 7)) % 24,
+            'close_hour': int(request.POST.get('close', 23)) % 24,
+            'late_hour': int(request.POST.get('late', 1)) % 24,
+            'paused': request.POST.get('paused') == 'on',
+            'hidden': request.POST.get('hidden') == 'on',
+            'customer_ordering': request.POST.get('customer_ordering') == 'on',
+            'phones': request.POST.get('phones', '').strip()[:120],
+            'usd_to_slsh': Decimal(request.POST.get('usd_to_slsh') or '570'),
+        }
+    except (TypeError, ValueError, InvalidOperation):
+        return None
+
+
+@staff_page
+def staff_branch_save(request, p, branch_id=None):
+    if p.role not in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'branches')
+    limited = p.role == StaffProfile.ROLE_MANAGER
+    if limited:
+        # Managers only ever touch their own branch.
+        if p.branch_id is None:
+            messages.error(request, 'No branch assigned to your account')
+            return _back(request, 'branches')
+        if branch_id is None:
+            return redirect('staff_branch_save', branch_id=p.branch_id)
+        if str(branch_id) != str(p.branch_id):
+            messages.error(request, 'That branch is not yours')
+            return _back(request, 'branches')
+        branch_id = p.branch_id
+    if request.method == 'GET':
+        branch = get_object_or_404(Branch, pk=branch_id) if branch_id else None
+        ctx = page_context(request, p, 'branches')
+        ctx['branch'] = branch
+        ctx['limited'] = limited
+        ctx['tables'] = [{'table': t, 'token': customer.table_token(t)}
+                         for t in branch.tables.all()] if branch else []
+        ctx['taxes'] = list(branch.taxes.all()) if branch else []
+        ctx['pay_merchants'] = ({m.name.lower(): m.merchant
+                                 for m in branch.payment_methods.all()}
+                                if branch else {})
+        return render(request, 'staff_branch_form.html', ctx)
+    if limited:
+        # Managers may only change the exchange rate.
+        branch = get_object_or_404(Branch, pk=branch_id)
+        try:
+            branch.usd_to_slsh = Decimal(request.POST.get('usd_to_slsh') or '570')
+        except InvalidOperation:
+            messages.error(request, 'Enter a valid exchange rate')
+        else:
+            branch.save(update_fields=['usd_to_slsh'])
+            messages.success(request, f'{branch.name} exchange rate saved')
+        return redirect('staff_branch_save', branch_id=branch.id)
+    data = _branch_fields(request)
+    if data is None or not data['name']:
+        messages.error(request, 'Branch name is required')
+        return _back(request, 'branches')
+    if branch_id:
+        b = get_object_or_404(Branch, pk=branch_id)
+        for k, v in data.items():
+            setattr(b, k, v)
+        b.save()
+        _save_branch_merchants(b, request.POST)
+        messages.success(request, f'{b.name} saved')
+    else:
+        b = Branch.objects.create(**data)
+        _save_branch_merchants(b, request.POST)
+        messages.success(request, f'{data["name"]} added')
+    return _back(request, 'branches')
+
+
+# Default USSD templates per payment method (merchant + amount are
+# placeholders filled at pay time). Zaad covers USD; eDahab has a
+# separate *223* template for Somaliland Shilling payments.
+PAY_METHOD_DEFAULTS = {
+    'zaad': ('*883*{merchant}*{amount}#', '*223*{merchant}*{amount}#'),
+    'edahab': ('*883*{merchant}*{amount}#', '*223*{merchant}*{amount}#'),
+}
+PAY_METHOD_NAMES = {'zaad': 'Zaad', 'edahab': 'eDahab'}
+
+
+def _save_branch_merchants(branch, post):
+    """Every branch gets one Zaad and one eDahab payment method; the
+    branch form edits each method's merchant number."""
+    for key, (tpl, tpl_slsh) in PAY_METHOD_DEFAULTS.items():
+        pm, _ = PaymentMethod.objects.get_or_create(
+            branch=branch, name=PAY_METHOD_NAMES[key],
+            defaults={'ussd_template': tpl, 'ussd_template_slsh': tpl_slsh,
+                      'enabled': key == 'zaad'})
+        pm.merchant = post.get(f'merchant_{key}', '').strip()[:20]
+        if pm.merchant:
+            pm.enabled = True      # a configured merchant goes live
+        pm.save(update_fields=['merchant', 'enabled'])
+
+
+def _branch_or_404(branch_id):
+    return get_object_or_404(Branch, pk=branch_id)
+
+
+@require_POST
+@staff_page
+def staff_table_add(request, p, branch_id):
+    branch = _branch_or_404(branch_id)
+    if not _can_manage_branch(p, branch):
+        messages.error(request, 'Admins and branch managers only')
+        return _back(request, 'branches')
+    label = request.POST.get('label', '').strip()[:20]
+    if label:
+        BranchTable.objects.get_or_create(branch=branch, label=label)
+        messages.success(request, f'Table {label} added to {branch.name}')
+    return redirect('staff_branch_save', branch_id=branch.id)
+
+
+@require_POST
+@staff_page
+def staff_table_delete(request, p, branch_id, table_id):
+    table = get_object_or_404(BranchTable, pk=table_id, branch_id=branch_id)
+    if not _can_manage_branch(p, table.branch):
+        messages.error(request, 'Admins and branch managers only')
+        return _back(request, 'branches')
+    label = table.label
+    table.delete()
+    messages.success(request, f'Table {label} deleted')
+    return redirect('staff_branch_save', branch_id=branch_id)
+
+
+@require_POST
+@staff_page
+def staff_tax_add(request, p, branch_id):
+    if p.role != StaffProfile.ROLE_ADMIN:
+        messages.error(request, 'Admins only')
+        return _back(request, 'branches')
+    branch = _branch_or_404(branch_id)
+    name = request.POST.get('name', '').strip()[:40]
+    try:
+        percent = Decimal(request.POST.get('percent') or '0')
+    except InvalidOperation:
+        percent = Decimal('0')
+    if name and 0 < percent <= 100:
+        BranchTax.objects.create(branch=branch, name=name, percent=percent)
+        messages.success(request, f'{name} tax added to {branch.name}')
+    else:
+        messages.error(request, 'Enter a tax name and a percent between 0 and 100')
+    return redirect('staff_branch_save', branch_id=branch.id)
+
+
+@require_POST
+@staff_page
+def staff_tax_delete(request, p, branch_id, tax_id):
+    if p.role != StaffProfile.ROLE_ADMIN:
+        messages.error(request, 'Admins only')
+        return _back(request, 'branches')
+    tax = get_object_or_404(BranchTax, pk=tax_id, branch_id=branch_id)
+    name = tax.name
+    tax.delete()
+    messages.success(request, f'{name} tax deleted')
+    return redirect('staff_branch_save', branch_id=branch_id)
+
+
+@staff_page
+def staff_table_qr(request, p, branch_id, table_id):
+    """SVG QR code that opens the menu with this table pre-selected."""
+    table = get_object_or_404(BranchTable, pk=table_id, branch_id=branch_id)
+    if not _can_manage_branch(p, table.branch):
+        return redirect('staff_orders')
+    url = request.build_absolute_uri(f'/menu/?t={customer.table_token(table)}')
+    return HttpResponse(customer.qr_svg(url), content_type='image/svg+xml')
+
+
+@staff_page
+def staff_branch_qr_sheet(request, p, branch_id):
+    """Printable sheet with every table QR code for one branch."""
+    branch = _branch_or_404(branch_id)
+    if not _can_manage_branch(p, branch):
+        return redirect('staff_orders')
+    tables = [{'table': t, 'token': customer.table_token(t)}
+              for t in branch.tables.all()]
+    return render(request, 'staff_branch_qr.html', {'branch': branch,
+                                                    'tables': tables})

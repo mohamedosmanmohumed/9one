@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table QR cards — {{ branch.name }}</title>
+{% load static %}
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; font-family: 'Segoe UI', Arial, sans-serif; background: #e9e7e0; color: #213220; }
+
+  /* ---------- toolbar ---------- */
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 1100px; margin: 0 auto 22px; }
+  .toolbar .title { font-size: 18px; font-weight: 700; margin-right: auto; }
+  .seg { display: inline-flex; border: 1px solid #b9b4a6; border-radius: 999px; overflow: hidden; }
+  .seg button { font: inherit; font-size: 13px; font-weight: 600; padding: 8px 18px; border: 0; background: #fff; color: #213220; cursor: pointer; }
+  .seg button.active { background: #213220; color: #f6f4ef; }
+  .toolbar .print-btn { font: inherit; font-size: 14px; font-weight: 700; padding: 9px 22px; border-radius: 999px; border: 0; background: #c5a049; color: #213220; cursor: pointer; }
+  .toolbar .print-btn:hover { background: #d4b25e; }
+  .toolbar a.back { font-size: 13px; color: #5a635a; text-decoration: none; }
+  .toolbar a.back:hover { text-decoration: underline; }
+
+  /* ---------- sheet ---------- */
+  .sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 22px; max-width: 1000px; margin: 0 auto; }
+  .qcard { border-radius: 18px; padding: 22px 18px 18px; text-align: center; position: relative; overflow: hidden;
+           box-shadow: 0 6px 18px rgba(20, 30, 22, .14); page-break-inside: avoid; }
+  .qcard::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 6px; background: #c5a049; }
+  .qcard img.brand { height: 30px; width: auto; margin: 2px auto 12px; display: block; }
+  .qcard .qrbox { background: #fff; border-radius: 14px; padding: 12px; width: fit-content; margin: 0 auto 14px;
+                  box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+  .qcard .qrbox img { display: block; width: 120px; height: 120px; }
+  .qcard .tname { font-family: Georgia, 'Times New Roman', serif; font-size: 26px; font-weight: 700; letter-spacing: .5px; line-height: 1.1; }
+  .qcard .branch { font-size: 11px; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase; margin-top: 2px; opacity: .75; }
+  .qcard .hint { font-size: 11px; margin-top: 10px; opacity: .65; }
+
+  /* light cards (default) */
+  body[data-theme="light"] { background: #e9e7e0; }
+  body[data-theme="light"] .qcard { background: #fdfcf8; color: #213220; }
+  body[data-theme="light"] .qcard .hint { color: #5a635a; }
+  body[data-theme="light"] .qcard img.brand { content: url('{% static "img/logo-dark.png" %}'); }
+
+  /* dark cards */
+  body[data-theme="dark"] .sheet { }
+  body[data-theme="dark"] .qcard { background: #213220; color: #f6f4ef; }
+  body[data-theme="dark"] .qcard .hint { color: #a9b5a8; }
+  body[data-theme="dark"] .qcard img.brand { content: url('{% static "img/logo-light.png" %}'); }
+
+  /* ---------- horizontal (side by side) ---------- */
+  body[data-orient="horizontal"] .sheet { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+  body[data-orient="horizontal"] .qcard { display: flex; align-items: center; gap: 18px; text-align: left; padding: 18px; }
+  body[data-orient="horizontal"] .qcard .qleft { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
+  body[data-orient="horizontal"] .qcard img.brand { margin-bottom: 8px; }
+  body[data-orient="horizontal"] .qcard .qrbox { margin: 0; }
+  body[data-orient="horizontal"] .qcard .qinfo { min-width: 0; }
+  body[data-orient="horizontal"] .qcard .qrbox img { width: 110px; height: 110px; }
+  body[data-orient="horizontal"] .qcard .tname { font-size: 24px; }
+
+  .sheet-empty { max-width: 1000px; margin: 40px auto; text-align: center; color: #5a635a; }
+
+  @page { size: A4 landscape; margin: 12mm; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .toolbar { display: none; }
+    .sheet { gap: 14px; }
+    .qcard { box-shadow: none; border: 1px solid #ddd; }
+    body[data-theme="dark"] .qcard, body[data-theme="light"] .qcard {
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
+  }
+</style>
+</head>
+<body data-theme="light" data-orient="vertical">
+<div class="toolbar">
+  <span class="title">{{ branch.name }} — table QR cards</span>
+  <div class="seg" role="group" aria-label="Card design">
+    <button type="button" data-set-theme="light" class="active">Light cards</button>
+    <button type="button" data-set-theme="dark">Dark cards</button>
+  </div>
+  <div class="seg" role="group" aria-label="Card orientation">
+    <button type="button" data-set-orient="vertical" class="active">Vertical</button>
+    <button type="button" data-set-orient="horizontal">Horizontal</button>
+  </div>
+  <button type="button" class="print-btn" onclick="window.print()">Print</button>
+  <a class="back" href="{% url 'staff_branch_save' branch.id %}">Back to branch</a>
+</div>
+{% if tables %}
+<div class="sheet">
+  {% for row in tables %}
+  <div class="qcard">
+    <div class="qleft">
+      <img class="brand" src="{% static 'img/logo-dark.png' %}" alt="9ONE CAFÉ">
+      <div class="qrbox"><img src="{% url 'staff_table_qr' branch.id row.table.id %}" alt="QR code for table {{ row.table.label }}"></div>
+    </div>
+    <div class="qinfo">
+      <div class="tname">Table {{ row.table.label }}</div>
+      <div class="branch">{{ branch.name }}</div>
+      <div class="hint">Scan to view menu &amp; order</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p class="sheet-empty">No tables yet — add tables on the branch page first.</p>
+{% endif %}
+<script>
+  function seg(attr, key) {
+    document.querySelectorAll('[data-set-' + key + ']').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.body.dataset[attr] = btn.dataset['set' + key[0].toUpperCase() + key.slice(1)];
+        document.querySelectorAll('[data-set-' + key + ']').forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+      });
+    });
+  }
+  seg('theme', 'theme');
+  seg('orient', 'orient');
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+{% extends 'staff_base.html' %}
+
+{% block title %}Edit {{ m_name }} | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Edit team member{% endblock %}
+
+{% block staff_content %}
+<p class="mb-4 text-sm text-muted">Signed in as <span class="font-semibold text-ink">{{ m_username }}</span>. Leave the password blank to keep the current one.</p>
+<form method="post" action="{% url 'staff_member_edit' member.id %}" class="card grid max-w-2xl gap-3 p-4 sm:grid-cols-2 sm:items-end">
+  {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+  <label class="text-sm font-semibold">Full name<input name="name" required maxlength="60" value="{{ m_name }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Username<input name="username" required maxlength="30" autocomplete="off" value="{{ m_username }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Role
+    <select name="role" class="field mt-1">
+      {% for value, label in roles %}<option value="{{ value }}" {% if member.role == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+  {% if is_manager %}
+  <p class="text-sm font-semibold sm:col-span-2">Branch: {{ member.branch.name|default:'—' }}</p>
+  {% else %}
+  <label class="text-sm font-semibold">Branch
+    <select name="branch" class="field mt-1">
+      <option value="">— choose —</option>
+      {% for b in all_branches %}<option value="{{ b.id }}" {% if member.branch_id == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+    </select></label>
+  {% endif %}
+  <label class="text-sm font-semibold sm:col-span-2">New password
+    <input name="password" type="password" minlength="6" autocomplete="new-password" placeholder="Leave blank to keep current password" class="field mt-1">
+    <span class="mt-1 block text-xs font-normal text-muted">Set a new one if the member forgot theirs. Minimum 6 characters.</span></label>
+  <label class="flex items-center gap-2 text-sm font-semibold sm:col-span-2">
+    <input type="checkbox" name="on_shift" {% if member.on_shift %}checked{% endif %} class="size-4 accent-forest"> On shift (can sign in to the dashboard)</label>
+  <div class="flex gap-2 sm:col-span-2">
+    <button class="btn-gold">Save changes</button>
+    <a href="{% url 'staff_team' %}{% if at != 'all' %}?at={{ at }}{% endif %}" class="btn-line px-4">Cancel</a>
+  </div>
+</form>
+{% endblock %}

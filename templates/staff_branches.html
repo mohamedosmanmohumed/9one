@@ -1,0 +1,26 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Branches | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Branches{% endblock %}
+
+{% block staff_content %}
+{% if can_add %}
+<div class="mb-3 flex justify-end">
+  <a href="{% url 'staff_branch_new' %}" class="btn-gold px-4 py-2 text-sm">Add branch</a>
+</div>
+{% endif %}
+<ul class="card max-w-2xl divide-y divide-line">
+  {% for b in branches %}
+  <li class="flex flex-wrap items-center gap-3 p-3">
+    <div class="min-w-40 flex-1">
+      <p class="font-semibold break-words">{{ b.name }}{% if b.hidden %} <span class="text-sm font-normal text-muted">(hidden)</span>{% endif %}{% if b.paused %} <span class="text-sm font-normal text-muted">(paused)</span>{% endif %}{% if not b.customer_ordering %} <span class="text-sm font-normal text-muted">(staff orders only)</span>{% endif %}</p>
+      <p class="text-sm text-muted">{{ b.tables.count }} table{{ b.tables.count|pluralize }}</p>
+    </div>
+    <a href="{% url 'staff_branch_save' b.id %}" class="btn-line px-4 py-2 text-sm">Edit &amp; tables</a>
+  </li>
+  {% empty %}
+  <li class="p-4 text-sm text-muted">No branches yet.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

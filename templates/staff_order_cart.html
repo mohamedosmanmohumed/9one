@@ -1,0 +1,18 @@
+{% load menu_extras %}
+{# Cart renders twice: a sticky sidebar on desktop and a fixed bottom #}
+{# bar + expandable panel on mobile. Both share staff_order_cart_body. #}
+<aside id="order-cart-desktop" class="card hidden h-fit p-4 lg:sticky lg:top-24 lg:block">
+  {% include 'staff_order_cart_body.html' %}
+</aside>
+<details id="order-cart-mobile" class="lg:hidden">
+  <summary class="fixed inset-x-3 bottom-3 z-40 flex cursor-pointer list-none items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3 text-sm font-semibold shadow-lg [&::-webkit-details-marker]:hidden">
+    <span class="flex items-center gap-2">
+      <svg class="size-5 text-forest" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1.2 12.2a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8L5 8Z"/><path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10"/></svg>
+      Current order{% if append_order %} · <span class="text-accent">#{{ append_order.number }}</span>{% endif %}{% if cart_count %} · {{ cart_count }} item{{ cart_count|pluralize }}{% endif %}
+    </span>
+    <span class="font-bold text-forest">{{ totals.total|money }}</span>
+  </summary>
+  <div class="fixed inset-x-3 bottom-20 z-50 max-h-[65dvh] overflow-y-auto rounded-2xl border border-line bg-surface p-4 shadow-xl">
+    {% include 'staff_order_cart_body.html' %}
+  </div>
+</details>

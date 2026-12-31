@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% load static menu_extras %}
+
+{% block title %}Menu | 9ONE CAFÉ{% endblock %}
+
+{% block content %}
+<section>
+  <div class="wrap py-8 lg:py-12">
+    <h1 class="text-4xl font-semibold sm:text-5xl">Menu</h1>
+    <p class="mt-2 text-muted">Prices in US dollars.</p>
+    <div class="mt-4 flex flex-wrap items-end gap-4">
+      <form method="post" action="{% url 'branch_select' %}" class="max-w-md flex-1">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="/menu/">
+        <label class="block text-sm font-semibold">Pickup branch
+          <select name="branch" class="field mt-1" onchange="this.form.submit()">
+            {% for b in branches %}<option value="{{ b.id }}" {% if current_branch and b.id == current_branch.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <noscript><button class="btn-line mt-2 px-4 text-sm">Set branch</button></noscript>
+      </form>
+      {% if table %}
+      <p class="inline-flex items-center gap-2 pb-2 text-sm font-semibold text-accent">
+        Table {{ table.label }} · {{ table.branch.name }}
+      </p>
+      {% endif %}
+      {% if open_status %}
+      <p class="inline-flex items-center gap-2 text-sm pb-2">
+        <span class="size-2 rounded-full {% if open_status.open %}bg-forest-light{% else %}bg-muted{% endif %}"></span>{{ open_status.text }}
+      </p>
+      {% endif %}
+    </div>
+    {% if not ordering %}
+    <p class="mt-3 rounded-xl border border-gold/40 bg-gold/10 px-4 py-2 text-sm font-semibold">Online ordering is turned off{% if current_branch %} at {{ current_branch.name }}{% endif %} — our staff can take your order.</p>
+    {% elif not table %}
+    <p class="mt-3 rounded-xl border border-gold/40 bg-gold/10 px-4 py-2 text-sm font-semibold">You're browsing the menu — scan the QR code on your table to place an order.</p>
+    {% endif %}
+    <label class="mt-4 block max-w-md"><span class="sr-only">Search the menu</span>
+      <input id="search" type="search" class="field" placeholder="Search drinks and pastries" autocomplete="off">
+    </label>
+  </div>
+  <div class="glass sticky top-16 z-20 border-y lg:top-18">
+    <div class="wrap"><div id="filters" class="no-bar flex gap-2 overflow-x-auto py-2" role="group" aria-label="Categories">
+      {% for cat in categories %}
+      <button class="pill shrink-0 px-4 text-sm" data-cat="{{ cat }}" aria-pressed="{{ forloop.first }}">{{ cat }}</button>
+      {% endfor %}
+    </div></div>
+  </div>
+  <div class="wrap py-8">
+    <p id="count" class="sr-only" role="status"></p>
+    <div id="grid" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+      {% for c in cards %}
+      {% with item=c.item %}
+      <article class="card group flex min-w-0 flex-col overflow-hidden" data-card data-base="{{ item.price }}" data-cat="{{ item.category }}" data-name="{{ item.name|lower }} {{ item.description|lower }}">
+        <div class="relative aspect-3/2 overflow-hidden">
+          <div class="h-full transition-transform duration-500 group-hover:scale-105">{% menu_art item %}</div>
+          <button class="icon-btn absolute top-2 right-2 bg-surface/90 {% if c.fav %}text-accent{% else %}text-muted{% endif %}" data-fav="{{ item.slug }}" aria-pressed="{{ c.fav }}" aria-label="Favorite {{ item.name }}">
+            <svg class="size-5" viewBox="0 0 24 24" fill="{% if c.fav %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="1.8"><path d="M12 20s-8-4.7-8-10.500A4.500 4.500 0 0 1 12 7a4.500 4.500 0 0 1 8 2.500C20 15.300 12 20 12 20Z"/></svg>
+          </button>
+        </div>
+        <div class="flex flex-1 flex-col gap-3 p-4">
+          <div><h3 class="text-xl font-semibold">{{ item.name }}</h3><p class="mt-1 text-sm text-muted">{{ item.description }}</p></div>
+          <div class="mt-auto space-y-1.5">
+            {% for g in c.groups %}
+            <div class="flex flex-wrap gap-1.5" role="group" aria-label="{{ g.name }} for {{ item.name }}">
+              {% for ch in g.choices %}
+              <button class="pill" data-pick data-group="{{ g.name }}" data-value="{{ ch.value }}" data-extra="{{ ch.extra }}" aria-pressed="{{ ch.selected }}"{% if ch.extra %} title="+{{ ch.extra|money }}"{% endif %}>{{ ch.value }}</button>
+              {% endfor %}
+            </div>
+            {% endfor %}
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-line pt-3">
+            <span class="text-lg font-bold" data-price>{{ c.price|money }}</span>
+            <button class="btn-gold" data-add="{{ item.slug }}" data-opt="{{ item.opt }}"{% if c.sold_out or not table or not ordering %} disabled{% endif %}{% if not ordering and not c.sold_out %} title="Our staff can take your order"{% elif not table and not c.sold_out %} title="Scan your table QR code to order"{% endif %}>{% if c.sold_out %}Sold out{% else %}Add to order{% endif %}</button>
+          </div>
+        </div>
+      </article>
+      {% endwith %}
+      {% empty %}
+      <p class="card p-6 text-muted sm:col-span-2 lg:col-span-3">The menu is being prepared. Check back soon.</p>
+      {% endfor %}
+    </div>
+    <div id="no-results" hidden class="card p-8 text-center">
+      <p class="font-display text-2xl">Nothing matches that search</p>
+      <p class="mt-2 text-muted">Try another word, or show everything.</p>
+      <button class="btn-green mt-4" data-action="reset-search">Show all items</button>
+    </div>
+  </div>
+</section>
+{% endblock %}

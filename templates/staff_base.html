@@ -1,0 +1,116 @@
+{% load static menu_extras %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}9ONE CAFÉ Staff{% endblock %}</title>
+<link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}">
+<script>
+  (function () {
+    var saved; try { saved = localStorage.getItem('9one-theme'); } catch (e) {}
+    var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'css/styles.css' %}">
+</head>
+<body class="bg-page text-ink">
+<div class="flex min-h-dvh">
+  <aside class="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col bg-forest-deep text-white md:flex">
+    <div class="flex items-center gap-3 border-b border-white/10 px-5 py-5">
+      <span class="flex size-10 items-center justify-center rounded-xl bg-gold font-display text-lg font-semibold text-on-gold">9</span>
+      <div><p class="font-display text-lg leading-tight font-semibold">9ONE</p><p class="text-[11px] tracking-widest text-white/60 uppercase">Staff console</p></div>
+    </div>
+    <nav class="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Dashboard">
+      {% for name, label in pages %}
+      <a class="flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors {% if name == page %}bg-white/10 text-white{% else %}text-white/60 hover:bg-white/5 hover:text-white{% endif %}" href="/staff/{{ name }}/{% if at != 'all' and me.sees_all %}?at={{ at }}{% endif %}" {% if name == page %}aria-current="page"{% endif %}>
+        <svg class="size-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{% staff_icon name %}"/></svg>
+        <span class="truncate">{{ label }}</span>
+      </a>
+      {% endfor %}
+    </nav>
+    <div class="border-t border-white/10 p-3">
+      <div class="flex items-center gap-3 rounded-xl px-2 py-2">
+        <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-gold font-bold text-on-gold">{{ me.initial }}</span>
+        <div class="min-w-0 flex-1"><p class="truncate text-sm font-semibold">{{ me.name }}</p><p class="truncate text-xs text-white/60">{{ me.role_label }}</p></div>
+      </div>
+      <div class="mt-2 grid grid-cols-3 gap-1">
+        <button type="button" class="icon-btn justify-self-center text-white/70 hover:bg-white/10 hover:text-white" data-theme aria-label="Switch light or dark theme" title="Theme">
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 0 18ZM12 3a9 9 0 0 1 0 18"/></svg></button>
+        <a class="icon-btn justify-self-center text-white/70 hover:bg-white/10 hover:text-white" href="/" aria-label="Back to the cafe site" title="Cafe site">
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5l-7 7 7 7M3 12h18"/></svg></a>
+        <form method="post" action="{% url 'staff_logout' %}" class="contents">
+          {% csrf_token %}
+          <button class="icon-btn justify-self-center text-white/70 hover:bg-white/10 hover:text-white" aria-label="Sign out" title="Sign out">
+            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h4v16h-4M11 8l4 4-4 4M15 12H3"/></svg></button>
+        </form>
+      </div>
+    </div>
+  </aside>
+  <div class="flex min-w-0 flex-1 flex-col md:ml-60">
+    <header class="glass sticky top-0 z-30 border-b">
+      <div class="flex min-h-16 items-center gap-2 px-4 sm:px-6">
+        <p class="font-display text-lg font-semibold md:hidden">9ONE <span class="text-accent">Staff</span></p>
+        <div class="mr-auto md:hidden"></div>
+        {% if me.sees_all %}
+        <form method="get" class="flex items-center gap-2 text-sm font-semibold text-muted max-md:hidden">
+          <label>Branch
+            <select name="at" class="field min-h-10 w-auto min-w-36 px-3 py-1.5 text-sm" onchange="this.form.submit()">
+              <option value="all" {% if at == 'all' %}selected{% endif %}>All branches</option>
+              {% for b in all_branches %}<option value="{{ b.id }}" {% if at == b.id|stringformat:'s' %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+            </select>
+          </label>
+        </form>
+        {% else %}
+        <span class="hidden text-sm font-semibold text-muted md:inline">{{ me.branch_name }}</span>
+        {% endif %}
+        <button type="button" class="icon-btn md:hidden" data-theme aria-label="Switch light or dark theme">
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 0 18ZM12 3a9 9 0 0 1 0 18"/></svg></button>
+        <form method="post" action="{% url 'staff_logout' %}" class="contents md:hidden">
+          {% csrf_token %}
+          <button class="icon-btn" aria-label="Sign out">
+            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h4v16h-4M11 8l4 4-4 4M15 12H3"/></svg></button>
+        </form>
+        <a class="icon-btn max-md:hidden" href="/" aria-label="Back to the cafe site" title="Cafe site">
+          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5l-7 7 7 7M3 12h18"/></svg></a>
+      </div>
+      <div class="no-bar flex gap-2 overflow-x-auto border-t border-line px-4 py-2 md:hidden" role="group" aria-label="Dashboard">
+        {% for name, label in pages %}
+        <a class="flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold whitespace-nowrap {% if name == page %}bg-forest text-white{% else %}bg-surface text-muted border border-line{% endif %}" href="/staff/{{ name }}/{% if at != 'all' and me.sees_all %}?at={{ at }}{% endif %}" {% if name == page %}aria-current="page"{% endif %}>
+          <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{% staff_icon name %}"/></svg>{{ label }}</a>
+        {% endfor %}
+      </div>
+    </header>
+    <main class="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+      <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div><h1 class="text-3xl font-semibold sm:text-4xl">{% block page_title %}{% endblock %}</h1>
+          <p class="mt-1 text-sm text-muted">{{ me.name }} · {{ me.role_label }}{% if not me.sees_all %} · {{ me.branch_name }}{% endif %}</p></div>
+        {% if me.sees_all %}
+        <form method="get" class="text-sm font-semibold text-muted md:hidden">
+          <label>Branch
+            <select name="at" class="field mt-1 w-auto min-w-36 px-3 py-1.5 text-sm" onchange="this.form.submit()">
+              <option value="all" {% if at == 'all' %}selected{% endif %}>All branches</option>
+              {% for b in all_branches %}<option value="{{ b.id }}" {% if at == b.id|stringformat:'s' %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+            </select>
+          </label>
+        </form>
+        {% endif %}
+      </div>
+      {% if messages %}
+      <div class="mb-4 space-y-2">
+        {% for message in messages %}
+        <p class="card px-4 py-3 text-sm font-semibold {% if message.tags == 'error' %}text-red-600{% else %}text-forest{% endif %}" role="status">{{ message }}</p>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% block staff_content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<script src="{% static 'js/staff.js' %}"></script>
+</body>
+</html>

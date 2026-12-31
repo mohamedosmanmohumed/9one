@@ -1,0 +1,46 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Team | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Team{% endblock %}
+
+{% block staff_content %}
+{% if can_manage %}
+<div class="mb-3 flex justify-end">
+  <a href="{% url 'staff_member_new' %}" class="btn-gold px-4 py-2 text-sm">Add staff member</a>
+</div>
+{% endif %}
+<ul class="card divide-y divide-line">
+  {% for t in staff %}
+  <li class="flex flex-wrap items-center gap-3 p-3">
+    <div class="min-w-40 flex-1"><p class="font-semibold break-words">{{ t.name }}</p>
+      <p class="text-sm text-muted">{{ t.role_label }} · {{ t.branch_name }}{% if not t.on_shift %} · off shift{% endif %}</p></div>
+    {% if can_manage %}
+    <a href="{% url 'staff_member_edit' t.id %}" class="inline-flex min-h-11 w-20 items-center justify-center rounded-full border border-line px-3 text-sm font-semibold transition-colors hover:border-forest hover:text-forest">Edit</a>
+    <form method="post" action="{% url 'staff_member_update' t.id %}" class="flex items-center gap-2">
+      {% csrf_token %}<input type="hidden" name="field" value="branch"><input type="hidden" name="at" value="{{ at }}">
+      <label class="flex items-center gap-2 text-sm">Branch
+        <select name="value" class="field w-40" aria-label="Branch for {{ t.name }}" onchange="this.form.submit()">
+          {% if t.role == 'admin' %}<option value="" {% if not t.branch %}selected{% endif %}>All branches</option>{% endif %}
+          {% if t.role != 'admin' %}<option value="" {% if not t.branch %}selected{% endif %}>— choose —</option>{% endif %}
+          {% for b in all_branches %}<option value="{{ b.id }}" {% if t.branch == b.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+        </select>
+      </label>
+    </form>
+    <form method="post" action="{% url 'staff_member_update' t.id %}">
+      {% csrf_token %}<input type="hidden" name="field" value="on_shift"><input type="hidden" name="value" value="{% if t.on_shift %}0{% else %}1{% endif %}"><input type="hidden" name="at" value="{{ at }}">
+      <button class="pill w-28" aria-pressed="{{ t.on_shift }}">{{ t.on_shift|yesno:'On shift,Off shift' }}</button>
+    </form>
+    {% if t.id != me.staff_id %}
+    <form method="post" action="{% url 'staff_member_delete' t.id %}" onsubmit="return confirm('Delete this staff member? They will no longer be able to sign in. This cannot be undone.')">
+      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+      <button class="inline-flex min-h-11 w-24 items-center justify-center rounded-full border border-red-300 px-3 text-sm font-semibold text-red-600 transition-colors hover:border-red-500 hover:bg-red-50">Delete</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </li>
+  {% empty %}
+  <li class="card p-4 text-sm text-muted">No staff found.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

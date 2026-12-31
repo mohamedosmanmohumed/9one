@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% load menu_extras %}
+
+{% block title %}Track your order | 9ONE CAFÉ{% endblock %}
+
+{% block content %}
+<section>
+  <div class="wrap py-8 lg:py-12">
+    <h1 class="text-4xl font-semibold sm:text-5xl">Your order</h1>
+    <p class="mt-2 text-muted">Live status — this page updates itself.</p>
+    {% if table %}<p class="mt-2 text-sm font-semibold text-accent">Table {{ table.label }} · {{ table.branch.name }}</p>{% endif %}
+
+    <div id="track-list" class="mt-6 space-y-4">
+      {% for r in rows %}{% include 'track_card.html' %}{% empty %}
+      <div class="card p-8 text-center">
+        <p class="font-display text-2xl">No orders yet</p>
+        <p class="mt-2 text-muted">Scan the QR code on your table or browse the menu to order.</p>
+        <a href="{% url 'menu' %}" class="btn-green mt-4">Browse the menu</a>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  var list = document.getElementById('track-list');
+  if (!list) return;
+
+  var CHECK = '<svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 7"/></svg>';
+  var EMPTY = '<div class="card p-8 text-center"><p class="font-display text-2xl">No orders yet</p>' +
+    '<p class="mt-2 text-muted">Scan the QR code on your table or browse the menu to order.</p>' +
+    '<a href="/menu/" class="btn-green mt-4">Browse the menu</a></div>';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(n) { return '$' + Number(n).toFixed(2); }
+  function fmtTime(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function fmtDate(iso) {
+    var d = new Date(iso);
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + fmtTime(iso);
+  }
+
+  function stepHtml(s, i) {
+    var dot = s.state === 'done' ? CHECK : '<span>' + (i + 1) + '</span>';
+    var sub = '';
+    if (s.by) sub += 'by ' + esc(s.by);
+    if (s.by && s.at_label) sub += ' · ';
+    sub += esc(s.at_label || '');
+    var now = s.state === 'current'
+      ? '<span class="mt-2 shrink-0 rounded-full bg-gold/20 px-2.5 py-0.5 text-[11px] font-bold text-forest">Now</span>' : '';
+    return '<li class="tstep is-' + s.state + '">' +
+      '<span class="tdot" aria-hidden="true">' + dot + '</span>' +
+      '<div class="min-w-0 flex-1 pt-2">' +
+      '<p class="tlabel text-sm font-semibold' + (s.state === 'todo' ? ' text-muted' : '') + '">' + esc(s.label) + '</p>' +
+      '<p class="text-xs text-muted">' + sub + '</p></div>' + now + '</li>';
+  }
+
+  function cardHtml(r) {
+    var meta = esc(fmtDate(r.created)) +
+      (r.branch ? ' · ' + esc(r.branch) : '') +
+      (r.table ? ' · Table ' + esc(r.table) : '');
+    var paid = r.paid ? '<span class="rounded-full bg-forest/10 px-3 py-1 text-xs font-bold text-forest">Paid</span>' : '';
+    var steps = r.steps.map(stepHtml).join('');
+    var items = r.items.map(function (l) {
+      return '<li>' + l.qty + ' × ' + esc(l.name) +
+        (l.choice ? ' <span class="text-muted">(' + esc(l.choice) + ')</span>' : '') + '</li>';
+    }).join('');
+    return '<article class="card track-card p-5" data-order="' + r.id + '">' +
+      '<div class="flex flex-wrap items-center justify-between gap-2">' +
+      '<div><h2 class="text-xl font-semibold">Order #' + r.number + '</h2>' +
+      '<p class="text-sm text-muted">' + meta + '</p></div>' +
+      '<div class="flex items-center gap-2">' + paid +
+      '<span class="font-bold">' + money(r.total) + '</span></div></div>' +
+      '<div class="tsteps mt-5" style="--p:' + r.fill + '%"><span class="tfill" aria-hidden="true"></span>' +
+      '<ol>' + steps + '</ol></div>' +
+      '<details class="mt-3"><summary class="cursor-pointer text-sm font-semibold text-muted">Items (' +
+      r.items.length + ')</summary><ul class="mt-2 space-y-1 text-sm">' + items + '</ul></details>' +
+      '</article>';
+  }
+
+  var lastSig = null;
+  var lastStatus = {};
+
+  function render(orders) {
+    var sig = JSON.stringify(orders);
+    if (sig === lastSig) return;
+    lastSig = sig;
+    list.innerHTML = orders.length ? orders.map(cardHtml).join('') : EMPTY;
+    orders.forEach(function (r) {
+      if (lastStatus[r.id] !== undefined && lastStatus[r.id] !== r.status) {
+        var card = list.querySelector('[data-order="' + r.id + '"]');
+        if (card) card.classList.add('track-flash');
+      }
+      lastStatus[r.id] = r.status;
+    });
+  }
+
+  function poll() {
+    if (document.hidden) return;
+    fetch('/api/order/track', { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) { if (data) render(data.orders || []); })
+      .catch(function () {});
+  }
+
+  poll();
+  setInterval(poll, 5000);
+})();
+</script>
+{% endblock %}

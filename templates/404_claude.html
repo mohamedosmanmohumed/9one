@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Page not found | 9ONE CAFÉ{% endblock %}
+
+{% block content %}
+<!-- notfound:start -->
+<div class="wrap flex min-h-[70dvh] flex-col items-center justify-center py-12 text-center">
+  <div class="flex items-center justify-center gap-2 font-display text-8xl leading-none font-semibold text-accent sm:text-[10rem]" role="img" aria-label="Error 404">
+    <span aria-hidden="true">4</span>
+    <svg class="size-24 sm:size-40" viewBox="0 0 120 120" aria-hidden="true">
+      <path d="M94 42q24 2 22 20t-26 18" fill="none" stroke="#395736" stroke-width="9"/>
+      <circle cx="56" cy="60" r="52" fill="#395736"/><circle cx="56" cy="60" r="42" fill="#F4EFE4"/><circle cx="56" cy="60" r="35" fill="#8A5A34"/>
+      <g fill="#E9CFA4"><path class="wisp" d="M60 34c-13 14-2 21 3 28s4 14-2 20c3-9-1-14-7-21-7-9-6-19 6-27Z"/><path class="wisp" d="M45 49c-8 9-1 14 2 18s3 9-1 13c2-6-1-9-5-13-4-6-3-12 4-18Z"/></g>
+    </svg>
+    <span aria-hidden="true">4</span>
+  </div>
+  <h1 class="mt-8 text-3xl font-semibold sm:text-4xl">This page doesn't exist</h1>
+  <p class="mt-3 max-w-md text-muted">The address may be mistyped, or the page may have moved. Your coffee is still waiting on the home page.</p>
+  <a href="/" data-home class="btn-gold mt-8 min-h-12 px-8">Back to home page</a>
+</div>
+<!-- notfound:end -->
+{% endblock %}

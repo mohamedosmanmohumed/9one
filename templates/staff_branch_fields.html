@@ -1,0 +1,30 @@
+{% load menu_extras %}
+<label class="text-sm font-semibold">Branch name<input name="name" required maxlength="30" value="{{ branch.name|default:'' }}" class="field mt-1"></label>
+<label class="text-sm font-semibold">Address<input name="area" required maxlength="80" value="{{ branch.area|default:'' }}" class="field mt-1"></label>
+<div class="grid grid-cols-3 gap-2 sm:col-span-2">
+  <label class="text-sm font-semibold">Opens
+    <select name="open" class="field mt-1">
+      {% for n in hours %}<option value="{{ n }}" {% if branch and n == branch.open_hour %}selected{% elif not branch and n == 7 %}selected{% endif %}>{{ n|hour_text }}</option>{% endfor %}
+    </select></label>
+  <label class="text-sm font-semibold">Sat to Wed
+    <select name="close" class="field mt-1">
+      {% for n in hours %}<option value="{{ n }}" {% if branch and n == branch.close_hour %}selected{% elif not branch and n == 23 %}selected{% endif %}>{{ n|hour_text }}</option>{% endfor %}
+    </select></label>
+  <label class="text-sm font-semibold">Thu, Fri
+    <select name="late" class="field mt-1">
+      {% for n in hours %}<option value="{{ n }}" {% if branch and n == branch.late_hour %}selected{% elif not branch and n == 1 %}selected{% endif %}>{{ n|hour_text }}</option>{% endfor %}
+    </select></label>
+</div>
+<div class="grid grid-cols-2 gap-2 sm:col-span-2">
+  <label class="text-sm font-semibold">Zaad merchant
+    <input name="merchant_zaad" maxlength="20" value="{{ pay_merchants.zaad|default:branch.merchant|default:'517777' }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">eDahab merchant
+    <input name="merchant_edahab" maxlength="20" value="{{ pay_merchants.edahab|default:'' }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Rate (1 USD = ? SLSH)
+    <input name="usd_to_slsh" type="number" step="0.01" min="0" value="{{ branch.usd_to_slsh|default:'570' }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Contact phones
+    <input name="phones" maxlength="120" placeholder="0638833831 · +252 568385" value="{{ branch.phones|default:'' }}" class="field mt-1"></label>
+</div>
+<label class="flex min-h-11 items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" name="paused" {% if branch.paused %}checked{% endif %} class="size-5 accent-forest">Pause ordering</label>
+<label class="flex min-h-11 items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" name="hidden" {% if branch.hidden %}checked{% endif %} class="size-5 accent-forest">Hide from customers</label>
+<label class="flex min-h-11 items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" name="customer_ordering" {% if branch is None or branch.customer_ordering %}checked{% endif %} class="size-5 accent-forest">Let customers order online <span class="font-normal text-muted">(off = staff take orders)</span></label>

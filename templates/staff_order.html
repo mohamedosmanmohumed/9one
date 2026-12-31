@@ -1,0 +1,122 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Take order | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Take order{% endblock %}
+
+{% block staff_content %}
+<div class="card mb-4 p-4">
+  <form method="get" action="{% url 'staff_order' %}" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="at" value="{{ at }}">
+    <label class="min-w-52 flex-1 text-sm font-semibold">Table
+      <select name="table" class="field mt-1" onchange="this.form.submit()">
+        <option value="">— Select a table —</option>
+        {% for t in tables %}
+        {% ifchanged t.branch_id %}{% if not forloop.first %}</optgroup>{% endif %}<optgroup label="{{ t.branch.name }}">{% endifchanged %}
+        <option value="{{ t.id }}" {% if table and t.id == table.id %}selected{% endif %}>Table {{ t.label }}</option>
+        {% endfor %}
+        {% if tables %}</optgroup>{% endif %}
+      </select>
+    </label>
+    <noscript><button class="btn-line px-4 py-2 text-sm font-semibold">Set table</button></noscript>
+    {% if table %}
+    <a href="{% url 'staff_order' %}?table=&amp;at={{ at }}" class="pb-2 text-sm font-semibold text-muted underline">Clear</a>
+    {% endif %}
+  </form>
+  <p class="mt-2 text-sm">
+    {% if table %}<span class="font-semibold text-accent">Table {{ table.label }}</span> · {{ table.branch.name }}
+    {% elif order_branch %}<span class="font-semibold">{{ order_branch.name }}</span> — no table selected
+    {% elif tables %}Pick a table to choose the branch and start ordering.
+    {% else %}No tables configured — pick a branch above to order without a table number.
+    {% endif %}
+  </p>
+</div>
+
+{% if branch_paused %}
+<p class="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-600" role="alert">
+  {{ order_branch.name }} is not taking orders right now — ordering is disabled.
+</p>
+{% elif customer_ordering_off %}
+<p class="mb-4 rounded-xl border border-gold/40 bg-gold/10 px-4 py-3 text-sm font-semibold">
+  Customers can't self-order at {{ order_branch.name }} — staff orders like this one are how orders are taken.
+</p>
+{% endif %}
+
+{% if order_branch %}
+<div class="card mb-4 p-3 lg:sticky lg:top-20 lg:z-20">
+  <div class="flex flex-wrap items-center gap-3">
+    <label class="min-w-48 flex-1 sm:max-w-xs">
+      <span class="sr-only">Search the menu</span>
+      <input id="order-search" type="search" class="field" placeholder="Search the menu…" autocomplete="off">
+    </label>
+    <div id="order-cats" class="no-bar flex gap-1.5 overflow-x-auto" role="group" aria-label="Categories">
+      {% for cat in categories %}
+      <button type="button" class="pill shrink-0 px-4 text-sm order-cat-pill" data-cat="{{ cat }}" aria-pressed="{{ forloop.first|yesno:'true,false' }}">{{ cat }}</button>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<div id="order-wrap" class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
+  <div class="min-w-0 space-y-6">
+    {% for section in sections %}
+    <section data-order-section data-cat="{{ section.cat }}">
+      <h2 class="mb-3 text-sm font-bold tracking-wide text-muted uppercase">{{ section.cat }}</h2>
+      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {% for c in section.cards %}
+        {% with item=c.item %}
+        <article class="card group flex min-w-0 flex-col overflow-hidden" data-order-card
+                 data-name="{{ item.name|lower }} {{ item.description|lower }}">
+          <div class="relative aspect-[3/2] overflow-hidden {% if c.sold_out %}opacity-60{% endif %}">
+            <div class="h-full transition-transform duration-500 group-hover:scale-105">{% menu_art item %}</div>
+            {% if c.sold_out %}<span class="absolute top-3 left-3 rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">Sold out</span>{% endif %}
+          </div>
+          <div class="flex flex-1 flex-col gap-3 p-4">
+            <div>
+              <h3 class="text-lg font-semibold">{{ item.name }}</h3>
+              {% if item.description %}<p class="mt-1 text-sm text-muted">{{ item.description }}</p>{% endif %}
+            </div>
+            <form method="post" action="{% url 'staff_order_add' %}" class="mt-auto flex flex-col gap-2"
+                  data-base-price="{{ item.price }}" data-cart>
+              {% csrf_token %}
+              <input type="hidden" name="item" value="{{ item.slug }}">
+              {% for g in c.groups %}
+              <div class="flex flex-wrap gap-1.5" role="group" aria-label="{{ g.name }} for {{ item.name }}">
+                {% for ch in g.choices %}
+                <label class="pill has-checked:border-forest has-checked:bg-forest has-checked:text-white">
+                  <input type="radio" name="g{{ forloop.parentloop.counter0 }}" value="{{ ch.value }}"
+                         data-extra="{{ ch.extra }}" class="sr-only" {% if ch.selected %}checked{% endif %}>
+                  {{ ch.value }}{% if ch.extra_label %} <span class="opacity-60">{{ ch.extra_label }}</span>{% endif %}
+                </label>
+                {% endfor %}
+              </div>
+              {% endfor %}
+              <div class="flex items-center justify-between gap-2 border-t border-line pt-3">
+                <span class="text-lg font-bold" data-live-price>{{ c.price|money }}</span>
+                <button class="btn-gold px-5" {% if c.sold_out or not can_order %}disabled{% endif %}>
+                  {% if c.sold_out %}Sold out{% else %}Add{% endif %}</button>
+              </div>
+            </form>
+          </div>
+        </article>
+        {% endwith %}
+        {% endfor %}
+      </div>
+    </section>
+    {% empty %}
+    <p class="card p-6 text-sm text-muted">
+      {% if order_branch %}The menu is being prepared — check back soon.
+      {% else %}Select a table above to see the menu and start the order.{% endif %}
+    </p>
+    {% endfor %}
+  </div>
+
+  {% include 'staff_order_cart.html' %}
+</div>
+<div class="h-16 lg:hidden" aria-hidden="true"></div>
+<div id="order-no-results" hidden class="card mt-4 p-6 text-center">
+  <p class="font-display text-xl">Nothing matches that search</p>
+  <button type="button" class="btn-line mt-3 px-4 py-2 text-sm" id="order-reset">Show all items</button>
+</div>
+{% endblock %}

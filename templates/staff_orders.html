@@ -1,0 +1,138 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Orders | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Orders{% endblock %}
+
+{% block staff_content %}
+{# Auto-refresh every 30s so new orders appear without a manual reload #}
+<meta http-equiv="refresh" content="30">
+{% if show_kpis %}
+<div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">Earned</p>
+    <p class="mt-1 font-display text-2xl font-semibold text-forest">{{ kpis.earned|money }}</p>
+    <p class="text-xs text-muted">Collected payments</p></div>
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">To collect</p>
+    <p class="mt-1 font-display text-2xl font-semibold {% if kpis.dues %}text-red-600{% else %}text-ink{% endif %}">{{ kpis.dues|money }}</p>
+    <p class="text-xs text-muted">Unpaid orders</p></div>
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">Orders</p>
+    <p class="mt-1 font-display text-2xl font-semibold">{{ kpis.orders }}</p>
+    <p class="text-xs text-muted">{{ order_range_label }}</p></div>
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">Open now</p>
+    <p class="mt-1 font-display text-2xl font-semibold">{{ kpis.open }}</p>
+    <p class="text-xs text-muted">Unfinished orders</p></div>
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">Items sold</p>
+    <p class="mt-1 font-display text-2xl font-semibold">{{ kpis.items }}</p>
+    <p class="text-xs text-muted">Across all orders</p></div>
+  <div class="card p-4"><p class="text-xs font-bold tracking-wide text-muted uppercase">Avg. paid order</p>
+    <p class="mt-1 font-display text-2xl font-semibold">{% if kpis.avg %}{{ kpis.avg|money }}{% else %}—{% endif %}</p>
+    <p class="text-xs text-muted">Paid orders only</p></div>
+</div>
+{% endif %}
+<form method="get" class="card mb-4 flex flex-wrap items-end gap-3 p-3">
+  <input type="hidden" name="at" value="{{ at }}">
+  <label class="text-sm font-semibold">Show orders
+    <select name="range" class="field mt-1" onchange="this.form.submit()">
+      <option value="today" {% if order_range == 'today' %}selected{% endif %}>Today</option>
+      <option value="yesterday" {% if order_range == 'yesterday' %}selected{% endif %}>Yesterday</option>
+      <option value="all" {% if order_range == 'all' %}selected{% endif %}>All time</option>
+      <option value="custom" {% if order_range == 'custom' %}selected{% endif %}>Custom range</option>
+    </select></label>
+  <label class="text-sm font-semibold">From<input type="date" name="date_from" value="{{ date_from }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">To<input type="date" name="date_to" value="{{ date_to }}" class="field mt-1"></label>
+  <button class="btn-line px-4 py-2 text-sm font-semibold">Apply</button>
+</form>
+<div class="grid items-start gap-4 md:grid-cols-3">
+  {% for col in columns %}
+  <section class="min-w-0">
+    <h2 class="mb-3 flex items-center gap-2 text-sm font-bold tracking-wide text-muted uppercase">
+      <span class="size-2.5 rounded-full {{ col.dot }}"></span>{{ col.title }}
+      <span class="rounded-full bg-surface px-2 py-0.5 text-xs text-ink">{{ col.items|length }}</span>
+    </h2>
+    <div class="space-y-3">
+      {% for card in col.items %}
+      {% with o=card.order %}
+      <article class="card p-4 {% if card.is_new %}border-gold{% endif %}" data-order="{{ o.number }}">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-lg font-semibold">#{{ o.number }}</h3>
+          <span class="text-xs font-semibold text-muted">{{ card.mins }} min ago</span>
+        </div>
+        <p class="mt-0.5 text-sm font-semibold break-words">{{ o.customer|default:'Guest' }}{% if o.table %} · <span class="text-accent">Table {{ o.table.label }}</span>{% endif %}{% if me.sees_all %} · <span class="text-accent">{{ o.branch.name }}</span>{% endif %}</p>
+        <ul class="mt-2 space-y-1 text-sm">
+          {% for l in card.lines %}<li>{{ l.qty }} × {{ l.name }}{% if l.choice %} <span class="text-muted">({{ l.choice }})</span>{% endif %}</li>{% endfor %}
+        </ul>
+        {% if card.added %}
+        <div class="mt-2 rounded-xl border border-gold/40 bg-gold/10 p-2.5">
+          <p class="text-[11px] font-bold tracking-wide text-accent uppercase">Added later</p>
+          <ul class="mt-1 space-y-1 text-sm">
+            {% for l in card.added %}<li>{{ l.qty }} × {{ l.name }}{% if l.choice %} <span class="text-muted">({{ l.choice }})</span>{% endif %}</li>{% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        <div class="mt-3 flex items-center justify-between gap-2 border-t border-line pt-3">
+          <span class="font-bold">{{ o.total|money }}{% if o.paid %} <span class="text-xs font-semibold text-forest">Paid</span>{% endif %}</span>
+          <div class="flex items-center gap-2">
+            {% if me.role != 'waiter' %}
+            <a href="{% url 'staff_order_receipt' o.number %}" target="_blank" class="text-xs font-semibold text-muted underline" title="Print receipt">Receipt</a>
+            {% if not o.paid %}
+            <form method="post" action="{% url 'staff_order_paid' o.number %}">
+              {% csrf_token %}
+              <input type="hidden" name="at" value="{{ at }}">
+              <button class="btn-line px-3 py-1.5 text-xs font-semibold">Collect</button>
+            </form>
+            {% endif %}
+            {% endif %}
+            <form method="post" action="{% url 'staff_order_advance' o.number %}">
+              {% csrf_token %}
+              <input type="hidden" name="at" value="{{ at }}">
+              <button class="{% if o.status == 2 %}btn-line{% else %}btn-green{% endif %} px-4">{{ col.next }}</button>
+            </form>
+          </div>
+        </div>
+      </article>
+      {% endwith %}
+      {% empty %}
+      <p class="card p-4 text-sm text-muted">No orders here.</p>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% if done_orders %}
+<section class="mt-8">
+  <h2 class="mb-3 text-sm font-bold tracking-wide text-muted uppercase">Completed · {{ order_range_label }}</h2>
+  <ul class="card divide-y divide-line">
+    {% for d in done_orders %}
+    {% with o=d.order %}
+    <li class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
+      <span class="font-semibold">#{{ o.number }}</span>
+      <span class="text-muted">{{ d.when }}</span>
+      <span class="font-semibold break-words">{{ o.customer|default:'Guest' }}</span>
+      {% if o.table %}<span class="text-accent">Table {{ o.table.label }}</span>{% endif %}
+      {% if me.sees_all %}<span class="text-accent">{{ o.branch.name }}</span>{% endif %}
+      <span class="mr-auto text-muted">{{ o.lines|length }} item{{ o.lines|length|pluralize }}</span>
+      <span class="font-bold">{{ o.total|money }}</span>
+      {% if me.role != 'waiter' %}
+      <span class="flex items-center gap-2">
+        <a href="{% url 'staff_order_receipt' o.number %}" target="_blank" class="text-xs font-semibold text-muted underline" title="Print receipt">Receipt</a>
+        {% if not o.paid %}
+        <form method="post" action="{% url 'staff_order_paid' o.number %}">
+          {% csrf_token %}
+          <input type="hidden" name="at" value="{{ at }}">
+          <button class="btn-line px-3 py-1 text-xs font-semibold">Collect</button>
+        </form>
+        {% endif %}
+      </span>
+      {% endif %}
+      {% if o.paid %}<span class="text-xs font-semibold text-forest">Paid</span>{% endif %}
+    </li>
+    {% endwith %}
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<div id="new-order-alert" hidden class="fixed inset-x-4 bottom-4 z-50 mx-auto flex w-fit max-w-md items-center gap-3 rounded-2xl bg-forest-deep px-5 py-3 text-white shadow-lg ring-1 ring-gold">
+  <p class="text-sm font-semibold" id="new-order-text"></p>
+  <button class="btn-gold shrink-0 px-4 py-1.5 text-sm" id="ack-order">OK</button>
+</div>
+{% endblock %}

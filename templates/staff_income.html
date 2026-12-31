@@ -1,0 +1,107 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Income statement | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Income statement{% endblock %}
+
+{% block staff_content %}
+<form method="get" class="card mb-4 flex flex-wrap items-end gap-3 p-3">
+  <input type="hidden" name="at" value="{{ at }}">
+  <label class="text-sm font-semibold">Period
+    <select name="range" class="field mt-1" onchange="this.form.submit()">
+      <option value="today" {% if income_range == 'today' %}selected{% endif %}>1 day (today)</option>
+      <option value="yesterday" {% if income_range == 'yesterday' %}selected{% endif %}>Yesterday</option>
+      <option value="all" {% if income_range == 'all' %}selected{% endif %}>All time</option>
+      <option value="custom" {% if income_range == 'custom' %}selected{% endif %}>Custom range</option>
+    </select></label>
+  <label class="text-sm font-semibold">From<input type="date" name="date_from" value="{{ date_from }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">To<input type="date" name="date_to" value="{{ date_to }}" class="field mt-1"></label>
+  <button class="btn-line px-4 py-2 text-sm font-semibold">Apply</button>
+</form>
+
+<div class="card mx-auto max-w-2xl p-6 sm:p-8">
+  <header class="border-b-2 border-forest pb-4 text-center">
+    <h2 class="font-display text-2xl font-semibold">Income Statement</h2>
+    <p class="mt-1 text-sm text-muted">
+      {% if me.sees_all and at == 'all' %}All branches{% elif me.sees_all %}{{ at_branches.0.name }}{% else %}{{ me.branch_name }}{% endif %}
+      · {{ income_range_label }}{% if income_range == 'custom' and date_from %} ({{ date_from }} → {{ date_to|default:date_from }}){% endif %}
+    </p>
+  </header>
+
+  <table class="mt-5 w-full text-sm">
+    <tbody>
+      <tr><td colspan="2" class="pb-1 pt-3 text-xs font-bold tracking-widest text-muted uppercase">Revenue</td></tr>
+      <tr>
+        <td class="py-1.5 pl-4">Sales <span class="text-muted">(paid orders)</span></td>
+        <td class="py-1.5 text-right font-semibold">{{ revenue|money }}</td>
+      </tr>
+      <tr class="border-t border-line">
+        <td class="py-2 pl-4 font-bold">Total revenue</td>
+        <td class="py-2 text-right font-bold">{{ revenue|money }}</td>
+      </tr>
+
+      <tr><td colspan="2" class="pb-1 pt-5 text-xs font-bold tracking-widest text-muted uppercase">Expenses</td></tr>
+      {% for label, amount in by_category %}
+      <tr>
+        <td class="py-1.5 pl-4">{{ label }}</td>
+        <td class="py-1.5 text-right">({{ amount|money }})</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="2" class="py-1.5 pl-4 text-muted">No expenses recorded</td></tr>
+      {% endfor %}
+      <tr class="border-t border-line">
+        <td class="py-2 pl-4 font-bold">Total expenses</td>
+        <td class="py-2 text-right font-bold">({{ expense_total|money }})</td>
+      </tr>
+
+      <tr class="border-t-2 border-forest">
+        <td class="py-3 pl-4 font-display text-lg font-semibold">{% if net < 0 %}Net loss{% else %}Net income{% endif %}</td>
+        <td class="py-3 text-right font-display text-lg font-semibold {% if net < 0 %}text-red-600{% else %}text-forest{% endif %}">{{ net|money }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="mx-6 mb-5 rounded-xl border border-line bg-surface/50 p-4">
+    <p class="text-xs font-bold tracking-widest text-muted uppercase">Memo — tax collected (included in revenue)</p>
+    {% if tax_total %}
+    <ul class="mt-2 space-y-1 text-sm">
+      {% for name, amount in tax_by_name %}
+      <li class="flex justify-between gap-3"><span>{{ name }}</span><span class="font-semibold tabular-nums">{{ amount|money }}</span></li>
+      {% endfor %}
+      <li class="flex justify-between gap-3 border-t border-line pt-1 font-bold"><span>Total tax</span><span class="tabular-nums">{{ tax_total|money }}</span></li>
+    </ul>
+    <p class="mt-2 text-xs text-muted">These amounts are owed to the tax authorities, not income.</p>
+    {% else %}
+    <p class="mt-2 text-sm text-muted">No tax collected in this period.</p>
+    {% endif %}
+  </div>
+
+  <p class="mt-4 text-center text-xs text-muted">Revenue counts orders marked as paid. Record spending on the Expenses page.</p>
+</div>
+
+{% if by_branch %}
+<div class="card mx-auto mt-4 max-w-2xl p-6">
+  <h3 class="mb-3 text-sm font-bold tracking-wide text-muted uppercase">By branch</h3>
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="border-b border-line text-left text-xs text-muted uppercase">
+        <th class="py-2 font-semibold">Branch</th>
+        <th class="py-2 text-right font-semibold">Revenue</th>
+        <th class="py-2 text-right font-semibold">Expenses</th>
+        <th class="py-2 text-right font-semibold">Net</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in by_branch %}
+      <tr class="border-b border-line last:border-0">
+        <td class="py-2 font-semibold">{{ row.name }}</td>
+        <td class="py-2 text-right">{{ row.revenue|money }}</td>
+        <td class="py-2 text-right">({{ row.expenses|money }})</td>
+        <td class="py-2 text-right font-bold {% if row.net < 0 %}text-red-600{% else %}text-forest{% endif %}">{{ row.net|money }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

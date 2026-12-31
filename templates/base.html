@@ -1,0 +1,158 @@
+{% load static menu_extras %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}9ONE CAFÉ{% endblock %}</title>
+<link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}">
+<meta name="description" content="9ONE CAFÉ: slow-poured coffee, fresh pastries and order-ahead pickup.">
+<script>
+  // Set the theme before first paint to avoid a flash.
+  (function () {
+    var saved; try { saved = localStorage.getItem('9one-theme'); } catch (e) {}
+    var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'css/styles.css' %}">
+{{ cafe_config|json_script:"cafe-config" }}
+{% block head %}{% endblock %}
+</head>
+<body>
+<a href="#main" id="skip" class="btn-gold sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">Skip to content</a>
+
+<!-- ===================== NAVBAR ===================== -->
+<header class="glass sticky top-0 z-30 border-b">
+  <div class="wrap flex h-16 items-center gap-1 lg:h-18">
+    <a href="{% url 'home' %}" class="mr-auto inline-flex min-h-11 items-center" aria-label="9ONE CAFÉ home">
+      <img data-logo="light" alt="9ONE CAFÉ" width="895" height="189" class="h-7 w-auto min-[380px]:h-8 sm:h-9 dark:hidden" src="{% static 'img/logo-dark.png' %}">
+      <img data-logo="dark" alt="9ONE CAFÉ" width="895" height="189" class="hidden h-7 w-auto min-[380px]:h-8 sm:h-9 dark:block" src="{% static 'img/logo-light.png' %}">
+    </a>
+    <nav class="mr-2 hidden gap-1 md:flex" aria-label="Main">
+      <a class="navlink" href="{% url 'home' %}"{% if request.resolver_match.url_name == 'home' %} aria-current="page"{% endif %}>Home</a>
+      <a class="navlink" href="{% url 'menu' %}"{% if request.resolver_match.url_name == 'menu' %} aria-current="page"{% endif %}>Menu</a>
+      <a class="navlink" href="{% url 'order_track' %}"{% if request.resolver_match.url_name == 'order_track' %} aria-current="page"{% endif %}>Order</a>
+      <a class="navlink" href="{% url 'staff' %}"{% if request.resolver_match.url_name == 'staff' %} aria-current="page"{% endif %}>Staff</a>
+    </nav>
+    <button class="icon-btn" data-action="toggle-theme" id="theme-btn" aria-label="Switch theme">
+      <svg class="size-5 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.500Z"/></svg>
+      <svg class="hidden size-5 dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+    <button class="icon-btn relative max-md:hidden" data-action="open-cart" id="cart-btn" aria-label="View your order">
+      <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
+      <span data-badge hidden class="absolute top-0.5 right-0.5 min-w-5 rounded-full bg-gold px-1 text-center text-[11px] leading-5 font-bold text-on-gold"></span>
+    </button>
+  </div>
+</header>
+
+{% if messages %}
+<div class="wrap pt-4">
+  {% for message in messages %}
+  <p class="card px-4 py-3 text-sm font-semibold {% if message.tags == 'error' %}text-red-600{% else %}text-forest{% endif %}" role="status">{{ message }}</p>
+  {% endfor %}
+</div>
+{% endif %}
+
+<main id="main" tabindex="-1">
+{% block content %}{% endblock %}
+</main>
+
+<!-- ===================== FOOTER ===================== -->
+<footer id="footer" class="max-md:pb-16 bg-forest-deep text-white">
+  <div class="wrap grid gap-10 py-12 sm:grid-cols-2 lg:grid-cols-[1.3fr_1fr_1fr_1.4fr]">
+    <div>
+      <img src="{% static 'img/logo-light.png' %}" alt="9ONE CAFÉ" width="895" height="189" class="h-9 w-auto">
+      <p class="mt-4 max-w-xs text-sm text-white/80">Coffee, pastry and a quiet table.</p>
+      <p class="mt-3 text-sm text-white/80">Call or WhatsApp<br>
+        <a class="font-semibold hover:text-gold-hover" href="tel:0638833831">0638833831</a> ·
+        <a class="font-semibold hover:text-gold-hover" href="tel:+252568385">+252 568385</a></p>
+      <a href="{% url 'home' %}#story" class="btn mt-2 -ml-5 text-gold-hover hover:underline">Our story</a>
+    </div>
+    <div>
+      <h2 class="text-lg font-semibold">Branches and hours</h2>
+      <ul class="mt-3 space-y-3 text-sm text-white/80">
+        {% for b in branches %}
+        <li><p class="font-semibold text-white">{{ b.name }}</p><p>{{ b.area }}</p><p>{{ b|hours_text }}</p></li>
+        {% endfor %}
+      </ul>
+    </div>
+    <div>
+      <h2 class="text-lg font-semibold">Follow</h2>
+      <p class="mt-3 text-sm text-white/80">Riyadh, Saudi Arabia</p>
+      <ul class="mt-2 flex flex-wrap gap-x-3 text-sm font-semibold">
+        <li><a class="inline-flex min-h-11 min-w-11 items-center justify-center hover:text-gold-hover" href="https://www.instagram.com/" target="_blank" rel="noopener">Instagram</a></li>
+        <li><a class="inline-flex min-h-11 min-w-11 items-center justify-center hover:text-gold-hover" href="https://x.com/" target="_blank" rel="noopener">X</a></li>
+        <li><a class="inline-flex min-h-11 min-w-11 items-center justify-center hover:text-gold-hover" href="https://www.tiktok.com/" target="_blank" rel="noopener">TikTok</a></li>
+      </ul>
+    </div>
+    <form id="newsletter">
+      <h2 class="text-lg font-semibold">Newsletter</h2>
+      <p class="mt-3 text-sm text-white/80">New seasonal drinks, about once a month.</p>
+      <label class="mt-3 block"><span class="sr-only">Email address</span>
+        <input type="email" name="email" required placeholder="you@example.com" autocomplete="email" class="min-h-11 w-full rounded-full border border-white/40 bg-white/10 px-4 text-base placeholder:text-white/70"></label>
+      <button class="btn-gold mt-2">Subscribe</button>
+      <p id="news-msg" role="status" class="mt-2 text-sm text-gold-hover"></p>
+    </form>
+  </div>
+  <p class="wrap border-t border-white/15 py-5 text-xs text-white/70">© <span id="year"></span> 9ONE CAFÉ</p>
+</footer>
+
+<!-- ===================== CART DRAWER ===================== -->
+<dialog id="cart" class="drawer" aria-labelledby="cart-title">
+  <div class="flex items-center justify-between border-b border-line p-3"><h2 id="cart-title" class="pl-2 text-2xl font-semibold">Your order</h2>
+    <button class="icon-btn text-2xl" data-action="close" aria-label="Close your order">×</button></div>
+  <div class="border-b border-line px-4 py-3">
+    <label class="block text-sm font-semibold">Pickup branch
+      <select id="cart-branch" name="branch" form="branch-fallback" class="field mt-1" data-branch>
+        {% for b in branches %}<option value="{{ b.id }}" {% if current_branch and b.id == current_branch.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <p id="cart-table" class="mt-2 text-sm font-semibold text-accent" hidden></p>
+    <noscript><button form="branch-fallback" class="btn-line mt-2 px-4 text-sm">Set branch</button></noscript>
+  </div>
+  <ul id="cart-items" class="flex-1 divide-y divide-line overflow-y-auto px-4"></ul>
+  <div id="cart-foot" class="space-y-3 border-t border-line p-4" hidden>
+    <label id="reward-row" class="flex min-h-11 items-center gap-3 text-sm"><input id="use-reward" type="checkbox" class="size-5 accent-forest"><span>Use a reward (200 points) for one free drink</span></label>
+    <dl class="space-y-1 text-sm">
+      <div class="flex justify-between"><dt class="text-muted">Subtotal</dt><dd id="subtotal"></dd></div>
+      <div class="flex justify-between" id="discount-row"><dt class="text-muted">Reward</dt><dd id="discount"></dd></div>
+      <div class="flex justify-between" id="tax-row"><dt class="text-muted">Tax</dt><dd id="tax"></dd></div>
+      <div class="flex justify-between text-lg font-bold"><dt>Total</dt><dd id="total"></dd></div>
+    </dl>
+    <button class="btn-gold min-h-12 w-full" id="checkout" data-action="checkout">Place pickup order</button>
+    <a href="{% url 'order_track' %}" class="block text-center text-sm font-semibold text-muted underline">Track your orders</a>
+    <p id="cart-note" role="status" class="text-center text-sm font-semibold" hidden></p>
+    <p class="text-center text-xs text-muted">Demo checkout. No payment is taken.</p>
+  </div>
+  <div id="cart-empty" class="flex-1 py-12 text-center">
+    <p class="font-display text-2xl">Your order is empty</p>
+    <p class="mt-2 text-muted">Add a drink or a pastry to get started.</p>
+    <a href="{% url 'menu' %}" class="btn-green mt-4" data-action="close">Browse the menu</a>
+  </div>
+</dialog>
+<form id="branch-fallback" method="post" action="{% url 'branch_select' %}" class="hidden">
+  {% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}">
+</form>
+
+<!-- Cart shortcut for tablets; phones use the Cart tab -->
+<button id="cart-bar" hidden data-action="open-cart" class="btn-gold fixed inset-x-4 bottom-4 z-20 mx-auto min-h-14 max-w-md justify-between px-6 text-base shadow-lg max-md:hidden lg:hidden"></button>
+
+<!-- ===================== PHONE NAVIGATION ===================== -->
+<nav id="tabbar" class="glass fixed inset-x-0 bottom-0 z-30 flex border-t pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="Main">
+  <a class="tab" href="{% url 'home' %}"{% if request.resolver_match.url_name == 'home' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></svg>Home</a>
+  <a class="tab" href="{% url 'menu' %}"{% if request.resolver_match.url_name == 'menu' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h1.5a2.5 2.5 0 0 1 0 5H16M8 3v3M12 3v3"/></svg>Menu</a>
+  <button class="tab" data-action="open-cart" id="cart-tab"><span class="relative"><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6L5 8ZM9 9V6a3 3 0 0 1 6 0v3"/></svg><span data-badge hidden class="absolute -top-1.5 -right-2.5 min-w-5 rounded-full bg-gold px-1 text-center text-[11px] leading-5 font-bold text-on-gold"></span></span>My order</button>
+  <a class="tab" href="{% url 'order_track' %}"{% if request.resolver_match.url_name == 'order_track' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Track</a>
+  <a class="tab" href="{% url 'staff' %}"{% if request.resolver_match.url_name == 'staff' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Staff</a>
+</nav>
+
+<div id="toast" role="status" class="pointer-events-none fixed inset-x-4 bottom-20 z-40 mx-auto w-fit max-w-md rounded-2xl bg-forest-deep px-5 py-3 text-center text-sm font-semibold text-white opacity-0 shadow-lg ring-1 ring-gold transition-opacity duration-200 lg:bottom-6"></div>
+
+{% block extra_js %}{% endblock %}
+<script src="{% static 'js/app.js' %}"></script>
+</body>
+</html>

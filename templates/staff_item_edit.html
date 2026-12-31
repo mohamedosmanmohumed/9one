@@ -1,0 +1,38 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Edit {{ item.name }} | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Edit menu item{% endblock %}
+
+{% block staff_content %}
+<form method="post" action="{% url 'staff_item_edit' item.slug %}" enctype="multipart/form-data" class="card grid max-w-2xl gap-3 p-4 sm:grid-cols-2 sm:items-end">
+  {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+  <label class="text-sm font-semibold sm:col-span-2">Name<input name="name" required maxlength="80" value="{{ item.name }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Category
+    <input name="cat" list="cats" maxlength="40" value="{{ item.category }}" class="field mt-1">
+    <datalist id="cats">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist></label>
+  <label class="text-sm font-semibold">Price (USD)
+    <input name="price" type="number" min="0.5" max="999" step="0.5" value="{{ item.price|usd }}" class="field mt-1"></label>
+  <label class="text-sm font-semibold sm:col-span-2">Description
+    <textarea name="desc" maxlength="250" rows="2" class="field mt-1">{{ item.description }}</textarea></label>
+  <div class="sm:col-span-2">
+    <p class="text-sm font-semibold">Menu photo — upload</p>
+    {% if item.thumbnail %}
+    <img src="{{ item.thumbnail.url }}" alt="Current menu photo" class="mt-2 h-28 w-28 rounded-xl object-cover ring-1 ring-line">
+    {% elif item.image %}
+    <img src="{{ item.image }}" alt="Current menu photo" class="mt-2 h-28 w-28 rounded-xl object-cover ring-1 ring-line" referrerpolicy="no-referrer">
+    {% endif %}
+    <input name="thumbnail" type="file" accept="image/*" class="field mt-2">
+    <span class="mt-1 block text-xs font-normal text-muted">Click <span class="font-semibold">Choose File</span> and pick a new photo from this device (JPG or PNG){% if item.thumbnail or item.image %}; leave empty to keep the current one{% endif %}. An uploaded photo is used instead of the image link.</span>
+  </div>
+  <label class="text-sm font-semibold sm:col-span-2">Menu photo — image link
+    <input name="image" type="url" maxlength="500" value="{{ item.image }}" placeholder="https://…" class="field mt-1">
+    <span class="mt-1 block text-xs font-normal text-muted">Or paste a link to an image already online. Leave empty to use the built-in illustration.</span></label>
+  <label class="flex items-center gap-2 text-sm font-semibold sm:col-span-2">
+    <input type="checkbox" name="available" {% if item.is_available %}checked{% endif %} class="size-4 accent-forest"> Visible on the customer menu</label>
+  <div class="flex gap-2 sm:col-span-2">
+    <button class="btn-gold">Save changes</button>
+    <a href="{% url 'staff_menu' %}{% if at != 'all' %}?at={{ at }}{% endif %}" class="btn-line px-4">Cancel</a>
+  </div>
+</form>
+{% endblock %}

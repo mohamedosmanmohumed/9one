@@ -1,0 +1,30 @@
+{% extends 'staff_base.html' %}
+
+{% block title %}Add staff member | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Add staff member{% endblock %}
+
+{% block staff_content %}
+<form method="post" action="{% url 'staff_member_new' %}" class="card grid max-w-2xl gap-3 p-4 sm:grid-cols-2 sm:items-end">
+  {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+  <label class="text-sm font-semibold">Full name<input name="name" required maxlength="60" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Username<input name="username" required maxlength="30" autocomplete="off" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Password<input name="password" type="password" required minlength="6" autocomplete="new-password" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Role
+    <select name="role" class="field mt-1">
+      <option value="manager">Manager</option><option value="cashier" selected>Cashier</option>
+      <option value="waiter">Waiter</option>{% if not is_manager %}<option value="admin">Admin (owner)</option>{% endif %}
+    </select></label>
+  {% if is_manager %}
+  <p class="text-sm font-semibold sm:col-span-2">Branch: {{ me.branch_name }}</p>
+  {% else %}
+  <label class="text-sm font-semibold">Branch
+    <select name="branch" class="field mt-1">
+      {% for b in all_branches %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}
+    </select></label>
+  {% endif %}
+  <div class="flex gap-2 sm:col-span-2">
+    <button class="btn-gold">Add to team</button>
+    <a href="{% url 'staff_team' %}{% if at != 'all' %}?at={{ at }}{% endif %}" class="btn-line px-4">Cancel</a>
+  </div>
+</form>
+{% endblock %}

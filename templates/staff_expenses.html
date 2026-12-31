@@ -1,0 +1,63 @@
+{% extends 'staff_base.html' %}
+{% load menu_extras %}
+
+{% block title %}Expenses | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Expenses{% endblock %}
+
+{% block staff_content %}
+<form method="post" action="{% url 'staff_expense_add' %}" class="card mb-4 grid gap-3 p-4 sm:grid-cols-3 sm:items-end">
+  {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+  {% if me.role == 'admin' %}
+  <label class="text-sm font-semibold">Branch
+    <select name="branch" class="field mt-1">
+      {% for b in form_branches %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}
+    </select></label>
+  {% endif %}
+  <label class="text-sm font-semibold">Category
+    <select name="category" id="exp-cat" class="field mt-1">
+      {% for value, label in categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+    </select></label>
+  <label class="text-sm font-semibold" id="exp-custom-wrap" hidden>Specify category
+    <input name="custom" maxlength="40" placeholder="e.g. Cleaning, Delivery" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Amount (USD)
+    <input name="amount" type="number" min="0.01" step="0.01" required placeholder="0.00" class="field mt-1"></label>
+  <label class="text-sm font-semibold">Date
+    <input name="date" type="date" value="{% now 'Y-m-d' %}" class="field mt-1"></label>
+  <label class="text-sm font-semibold sm:col-span-2">Note
+    <input name="note" maxlength="200" placeholder="What was it for?" class="field mt-1"></label>
+  <button class="btn-gold px-4 py-2 text-sm">Add expense</button>
+</form>
+<script>
+  (function () {
+    var sel = document.getElementById('exp-cat');
+    var wrap = document.getElementById('exp-custom-wrap');
+    function sync() { wrap.hidden = sel.value !== 'other'; }
+    sel.addEventListener('change', sync);
+    sync();
+  })();
+</script>
+
+<div class="card mb-4 flex flex-wrap items-baseline gap-3 px-4 py-3">
+  <span class="text-xs font-bold tracking-wide text-muted uppercase">Total</span>
+  <span class="font-display text-2xl font-semibold">{{ expenses_total|money }}</span>
+  <span class="text-xs text-muted">{{ expenses|length }} expense{{ expenses|length|pluralize }}{% if me.sees_all and at == 'all' %} across all branches{% elif me.sees_all %} · {{ at_branches.0.name }}{% else %} · {{ me.branch_name }}{% endif %}</span>
+</div>
+
+<ul class="card divide-y divide-line">
+  {% for e in expenses %}
+  <li class="flex flex-wrap items-center gap-3 p-3">
+    <div class="min-w-40 flex-1">
+      <p class="font-semibold break-words">{{ e.custom_category|default:e.get_category_display }}{% if e.note %} — {{ e.note }}{% endif %}</p>
+      <p class="text-sm text-muted">{{ e.spent_on|date:'D, d M Y' }}{% if me.sees_all %} · {{ e.branch.name }}{% endif %}{% if e.created_by %} · by {{ e.created_by.get_full_name|default:e.created_by.username }}{% endif %}</p>
+    </div>
+    <span class="font-bold">{{ e.amount|money }}</span>
+    <form method="post" action="{% url 'staff_expense_delete' e.id %}" onsubmit="return confirm('Delete this expense?')">
+      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
+      <button class="inline-flex min-h-11 w-20 items-center justify-center rounded-full border border-red-300 px-3 text-sm font-semibold text-red-600 transition-colors hover:border-red-500 hover:bg-red-50">Delete</button>
+    </form>
+  </li>
+  {% empty %}
+  <li class="p-4 text-sm text-muted">No expenses recorded yet.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

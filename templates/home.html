@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+{% load static menu_extras %}
+
+{% block title %}9ONE CAFÉ - Home{% endblock %}
+
+{% block content %}
+<section>
+  <div class="bg-hero text-white transition-colors duration-200">
+    <div class="wrap grid items-center gap-8 py-12 sm:py-16 lg:grid-cols-[1.15fr_1fr] lg:py-20">
+      <div>
+        <img src="{% static 'img/logo-light.png' %}" alt="9ONE CAFÉ" width="895" height="189" class="mb-8 w-full max-w-xs sm:max-w-md">
+        <div class="mb-5 flex flex-wrap items-center gap-3">
+          <form method="post" action="{% url 'branch_select' %}" class="flex items-center gap-2">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="/">
+            <label class="text-sm font-semibold">Pickup from
+              <select name="branch" class="ml-1 min-h-11 max-w-52 rounded-full border border-white/40 bg-forest-deep px-3 text-base text-white" onchange="this.form.submit()">
+                {% for b in branches %}<option value="{{ b.id }}" {% if current_branch and b.id == current_branch.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
+              </select>
+            </label>
+            <noscript><button class="btn border border-white/40 px-3 text-sm">Set</button></noscript>
+          </form>
+          {% if open_status %}
+          <p class="inline-flex items-center gap-2 text-sm">
+            <span class="size-2 rounded-full {% if open_status.open %}bg-gold{% else %}bg-white/50{% endif %}"></span>{{ open_status.text }} (sample hours)
+          </p>
+          {% endif %}
+        </div>
+        <h1 class="text-4xl leading-[1.08] font-semibold sm:text-5xl xl:text-6xl">Poured slowly. Ready when you are.</h1>
+        <p class="mt-5 max-w-lg text-base leading-relaxed text-white/85 sm:text-lg">Coffee brewed to order and pastries for the table. Order ahead, skip the queue and collect it warm.</p>
+        <div class="mt-8 flex flex-col gap-3 min-[420px]:flex-row">
+          <a href="{% url 'menu' %}" class="btn-gold min-h-12 px-7">Explore Menu</a>
+          <a href="{% url 'menu' %}" class="btn min-h-12 border border-white/70 px-7 text-white hover:bg-white/10">Order Now</a>
+        </div>
+      </div>
+      <div class="mx-auto w-full max-w-sm lg:max-w-md" aria-hidden="true">
+        <svg viewBox="0 0 400 400" class="w-full">
+          <circle cx="200" cy="215" r="170" fill="none" stroke="#C5A049" stroke-width="1.500" opacity=".6"/>
+          <g class="steam" fill="#C5A049"><path class="wisp" d="M208 40c-34 36-6 56 8 75 13 18 12 36-6 52 8-24-3-37-19-55-20-23-18-50 17-72Z"/><path class="wisp" d="M164 90c-23 25-4 39 5 52s8 25-4 35c5-16-2-25-13-37-13-16-12-35 12-50Z"/></g>
+          <ellipse cx="198" cy="342" rx="140" ry="20" fill="#F4EFE4"/>
+          <path d="M290 224q58-4 50 38t-70 40" fill="none" stroke="#F4EFE4" stroke-width="18"/>
+          <path d="M98 198h204q-6 132-102 140-96-8-102-140Z" fill="#F4EFE4"/>
+          <ellipse cx="200" cy="198" rx="102" ry="24" fill="#F4EFE4"/><ellipse cx="200" cy="200" rx="90" ry="17" fill="#8A5A34"/>
+          <path class="pour" d="M200 -10V198" pathLength="1" fill="none" stroke="#B9854F" stroke-width="9" stroke-linecap="round"/>
+          <path class="foam" d="M200 190c36 0 40 17 0 20-40-3-36-20 0-20Z" fill="#E9CFA4"/></svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap py-14 lg:py-20">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h2 class="text-3xl font-semibold sm:text-4xl">Fresh from the menu</h2>
+        <p class="mt-2 text-muted">A different pick every visit — tap add to order ahead.</p>
+      </div>
+      <a href="{% url 'menu' %}" class="btn-line">See the full menu</a>
+    </div>
+    <div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {% for c in signatures %}
+      <article class="card group flex flex-col overflow-hidden hover:-translate-y-1 hover:border-gold motion-safe:transition-transform">
+        <div class="relative aspect-4/3">
+          {% menu_art c.item %}
+          <button class="icon-btn absolute top-2 right-2 bg-surface/90 {% if c.fav %}text-accent{% else %}text-muted{% endif %}" data-fav="{{ c.item.slug }}" aria-pressed="{{ c.fav }}" aria-label="Favorite {{ c.item.name }}">
+            <svg class="size-5" viewBox="0 0 24 24" fill="{% if c.fav %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="1.8"><path d="M12 20s-8-4.7-8-10.500A4.500 4.500 0 0 1 12 7a4.500 4.500 0 0 1 8 2.500C20 15.300 12 20 12 20Z"/></svg>
+          </button>
+        </div>
+        <div class="flex flex-1 flex-col p-4">
+          <h3 class="text-xl font-semibold">{{ c.item.name }}</h3>
+          <p class="mt-1 flex-1 text-sm text-muted">{{ c.item.description }}</p>
+          <div class="mt-4 flex items-center justify-between gap-2">
+            <span class="font-bold">{{ c.price|money }}</span>
+            <button class="btn-green" data-quick="{{ c.item.slug }}" {% if c.sold_out or not table or not ordering %}disabled{% endif %}{% if not ordering and not c.sold_out %} title="Our staff can take your order"{% elif not table and not c.sold_out %} title="Scan your table QR code to order"{% endif %}>{% if c.sold_out %}Sold out{% else %}Add{% endif %}</button>
+          </div>
+        </div>
+      </article>
+      {% empty %}
+      <p class="card p-6 text-muted sm:col-span-2 lg:col-span-4">The menu is being prepared. Check back soon.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div id="story" class="scroll-mt-20 border-y border-line bg-surface transition-colors duration-200">
+    <div class="wrap grid gap-10 py-14 lg:grid-cols-2 lg:gap-16 lg:py-20">
+      <div>
+        <h2 class="text-3xl font-semibold sm:text-4xl">A room made for one more cup</h2>
+        <p class="mt-5 max-w-prose leading-relaxed text-muted">We built 9ONE for the unhurried part of the day: a warm lamp, a wooden table, the sound of milk being steamed. Stay for an hour with a book, or collect your order and carry that calm with you.</p>
+        <p class="mt-4 max-w-prose leading-relaxed text-muted">Behind the counter, every shot is weighed and timed, and pastries come out in small batches so the last one is as good as the first.</p>
+      </div>
+      <ol id="steps" class="self-center divide-y divide-line">
+        <li class="flex gap-5 py-5"><span class="w-6 font-display text-3xl text-accent">1</span><div><h3 class="text-xl font-semibold">Weigh and grind</h3><p class="mt-1 text-muted">Beans are ground for your cup, not for the morning.</p></div></li>
+        <li class="flex gap-5 py-5"><span class="w-6 font-display text-3xl text-accent">2</span><div><h3 class="text-xl font-semibold">Extract with care</h3><p class="mt-1 text-muted">Dose, yield and time are checked on each shot.</p></div></li>
+        <li class="flex gap-5 py-5"><span class="w-6 font-display text-3xl text-accent">3</span><div><h3 class="text-xl font-semibold">Steam and pour</h3><p class="mt-1 text-muted">Milk is textured until glossy, then poured by hand.</p></div></li>
+      </ol>
+    </div>
+  </div>
+</section>
+{% endblock %}

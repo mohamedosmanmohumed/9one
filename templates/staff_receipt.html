@@ -1,0 +1,100 @@
+{% load menu_extras %}{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt #{{ order.number }} | 9ONE CAFÉ</title>
+<style>
+  @page { size: 80mm auto; margin: 2mm; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    width: 76mm; margin: 0 auto; padding: 4mm 2mm;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 12px; line-height: 1.45; color: #000; background: #fff;
+  }
+  .c { text-align: center; }
+  .r { text-align: right; }
+  .name { font-size: 16px; font-weight: bold; letter-spacing: 1px; }
+  .logo { width: 30mm; height: auto; display: block; margin: 0 auto; }
+  .head { position: relative; }
+  .qr { position: absolute; top: 50%; right: 0; transform: translateY(-50%); }
+  .qr svg { width: 12mm; height: 12mm; display: block; }
+  .dash { border-top: 1px dashed #000; margin: 6px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  td { vertical-align: top; padding: 1px 0; }
+  .item-name { word-break: break-word; }
+  .muted { color: #333; }
+  .big { font-size: 14px; font-weight: bold; }
+  .no-print { margin-bottom: 10px; display: flex; gap: 8px; }
+  .no-print button, .no-print a {
+    font: inherit; padding: 6px 14px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #999; background: #fff; color: #000; text-decoration: none;
+  }
+  .no-print button { background: #1f3d2b; color: #fff; border-color: #1f3d2b; }
+  @media print { .no-print { display: none; } body { width: auto; padding: 0; } }
+</style>
+</head>
+<body>
+<div class="no-print">
+  <button onclick="window.print()">Print receipt</button>
+  <a href="{% url 'staff_orders' %}">Back to orders</a>
+</div>
+
+<div class="c">
+  <div class="head">
+    <img class="logo" src="{% static 'img/logo-dark.png' %}" alt="9ONE CAFÉ">
+    {% if pay_qr %}<div class="qr">{{ pay_qr }}</div>{% endif %}
+  </div>
+  <div>{{ order.branch.name }}</div>
+  <div class="muted">{{ order.branch.area }}</div>
+  <div class="muted">Tel: {% if order.branch.phones %}{{ order.branch.phones }}{% else %}0638833831 · +252 568385{% endif %}</div>
+</div>
+<div class="dash"></div>
+
+<table>
+  <tr><td>Order #</td><td class="r big">{{ order.number }}</td></tr>
+  <tr><td>Date</td><td class="r">{{ when|date:"d M Y, H:i" }}</td></tr>
+  <tr><td>Type</td><td class="r">
+    {% if order.table %}Dine-in · Table {{ order.table.label }}
+    {% else %}Pickup{% endif %}
+  </td></tr>
+  <tr><td>Customer</td><td class="r">{{ order.customer|default:'Guest' }}</td></tr>
+</table>
+<div class="dash"></div>
+
+<table>
+  {% for l in lines %}
+  <tr>
+    <td class="item-name">{{ l.qty }} × {{ l.name }}{% if l.choice %}<br><span class="muted">&nbsp;&nbsp;{{ l.choice }}</span>{% endif %}</td>
+    <td class="r" style="white-space:nowrap">{{ l.total|money }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<div class="dash"></div>
+
+<table>
+  <tr><td>Subtotal</td><td class="r">{{ lines_total|money }}</td></tr>
+  {% for t in order.tax_lines %}<tr><td>{{ t.name }} ({{ t.percent }}%)</td><td class="r">{{ t.amount|money }}</td></tr>
+  {% empty %}{% if order.tax %}<tr><td>Tax</td><td class="r">{{ order.tax|money }}</td></tr>{% endif %}{% endfor %}
+  {% if discount %}<tr><td>Reward discount</td><td class="r">− {{ discount|money }}</td></tr>{% endif %}
+  <tr><td class="big">TOTAL</td><td class="r big">{{ order.total|money }}<br><span class="muted" style="font-size:11px;font-weight:normal">≈ {{ total_slsh }} SLSH</span></td></tr>
+  {% if order.paid %}<tr><td class="big" colspan="2" style="text-align:center;border-top:2px solid #000;padding-top:3px">PAID</td></tr>{% endif %}
+</table>
+<div class="dash"></div>
+
+<div class="c muted">
+  <div>Thank you for visiting 9ONE CAFÉ!</div>
+  <div>See you again soon.</div>
+</div>
+<div class="dash"></div>
+
+<table class="muted">
+  {% for m in pay_merchants %}
+  <tr><td>Merchant{% if pay_merchants|length > 1 %} ({{ m.name }}){% endif %}</td><td class="r">{{ m.merchant }}</td></tr>
+  {% empty %}
+  <tr><td>Merchant No.</td><td class="r">{{ order.branch.merchant }}</td></tr>
+  {% endfor %}
+  <tr><td>Rate</td><td class="r">1 USD = {{ order.branch.usd_to_slsh|floatformat:-2 }} SLSH</td></tr>
+</table>
+</body>
+</html>

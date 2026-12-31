@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% load menu_extras %}
+
+{% block title %}Pay order #{{ order.number }} | 9ONE CAFÉ{% endblock %}
+
+{% block head %}
+<style>
+  #fb-dialog {
+    position: fixed; inset: 0; margin: auto;
+    width: min(92vw, 24rem); max-height: 90dvh; overflow-y: auto;
+    border: 0; padding: 1.5rem;
+  }
+  #fb-dialog::backdrop { background: rgba(10, 16, 10, .55); }
+  #fb-dialog form { display: flex; flex-direction: column; gap: .75rem; }
+  .fb-rate { display: flex; flex-direction: row-reverse; justify-content: center; gap: .15rem; font-size: 2.25rem; line-height: 1; }
+  .fb-rate label { cursor: pointer; color: #b8b0a0; padding: .4rem .3rem; user-select: none; }
+  .fb-rate input:checked ~ label { color: #C5A049; }
+  .fb-rate label:hover, .fb-rate label:hover ~ label { color: #C5A049; }
+</style>
+{% endblock %}
+
+{% block content %}
+<section>
+  <div class="wrap max-w-xl py-10">
+    <h1 class="text-3xl font-semibold sm:text-4xl">Pay order #{{ order.number }}</h1>
+    {% if order.paid %}
+    <div class="card mt-6 p-4 text-center">
+      <p class="font-semibold">This order has already been paid — no payment needed.</p>
+      <p class="mt-1 text-sm text-muted">If you were charged by mistake, please see our staff.</p>
+    </div>
+    {% else %}
+    <p class="mt-1 text-muted">{{ branch.name }}</p>
+    <p class="mt-2 text-muted">
+      Total due: <strong class="text-ink">{{ order.total|money }}</strong>
+      {% if slsh_total %}<span class="text-sm">(≈ {{ slsh_total }} SLSH)</span>{% endif %}
+      {% if order.tax %}<span class="block text-xs">Includes {{ order.tax|money }} tax{% if tax_names %} ({{ tax_names }}){% endif %}</span>{% endif %}
+    </p>
+
+    <form method="get" class="card mt-6 grid gap-3 p-4">
+      <label class="text-sm font-semibold">Payment method
+        <select name="m" class="field mt-1">
+          <option value="">Choose a method…</option>
+          {% for me in methods %}
+          <option value="{{ me.id }}"{% if method and me.id == method.id %} selected{% endif %}>{{ me.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="text-sm font-semibold">Currency
+        <select name="cur" class="field mt-1">
+          <option value="USD"{% if currency == 'USD' %} selected{% endif %}>USD ($)</option>
+          <option value="SLSH"{% if currency == 'SLSH' %} selected{% endif %}>SLSH (Somaliland Shilling)</option>
+        </select>
+      </label>
+      <button class="btn-gold min-h-11">Show payment code</button>
+    </form>
+
+    {% if ussd %}
+    <div class="card mt-4 p-4 text-center">
+      <p class="text-sm text-muted">Dial this USSD code, or scan it with your phone:</p>
+      <p class="my-3 text-xl font-bold tracking-wide">{{ ussd }}</p>
+      <a class="btn-green inline-block px-6" href="{{ tel }}">Tap to dial</a>
+    </div>
+    {% elif not methods %}
+    <p class="card mt-4 p-4 text-sm text-muted">No payment methods are configured yet — please ask our staff.</p>
+    {% endif %}
+
+    {% if ussd %}
+    <button class="btn-line mt-3 px-5 text-sm" onclick="document.getElementById('fb-dialog').showModal()">Feedback</button>
+    <dialog id="fb-dialog" class="card text-center" style="width:min(92vw,24rem)">
+      <form method="post" action="{% url 'pay_feedback' order.number %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <h2 class="text-xl font-semibold">How was your experience?</h2>
+        <div class="fb-rate mt-3" role="radiogroup" aria-label="Rating">
+          {% for i in "54321" %}
+          <input id="fb-r{{ i }}" type="radio" name="rating" value="{{ i }}" class="sr-only" required>
+          <label for="fb-r{{ i }}" aria-label="{{ i }} star{{ i|pluralize }}">★</label>
+          {% endfor %}
+        </div>
+        <textarea name="text" rows="3" maxlength="500" placeholder="Tell us more (optional)" class="field mt-3 w-full"></textarea>
+        <button class="btn-gold mt-4 min-h-11 w-full">Send feedback</button>
+      </form>
+    </dialog>
+    {% endif %}
+
+    <p class="mt-4 text-xs text-muted">Merchant {{ merchant }} · Rate: 1 USD = {{ rate }} SLSH</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

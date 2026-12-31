@@ -1,0 +1,7 @@
+{
+  "name": "9one-cafe",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "tailwindcss": "^4", "@tailwindcss/cli": "^4" }
+}
