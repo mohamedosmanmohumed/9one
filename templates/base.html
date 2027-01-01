@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}9ONE CAFÉ{% endblock %}</title>
 <link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}">
-<meta name="description" content="9ONE CAFÉ: slow-poured coffee, fresh pastries and order-ahead pickup.">
+<meta name="description" content="9ONE CAFÉ: slow-poured coffee, fresh pastries and ordering from your table.">
 <script>
   // Set the theme before first paint to avoid a flash.
   (function () {
@@ -21,6 +21,15 @@
 <link rel="stylesheet" href="{% static 'css/styles.css' %}">
 {{ cafe_config|json_script:"cafe-config" }}
 {% block head %}{% endblock %}
+<style>
+  #feedback-dialog {
+    position: fixed; inset: 0; margin: auto;
+    width: min(92vw, 24rem); max-height: 90dvh; overflow-y: auto;
+    border: 0; padding: 1.5rem;
+  }
+  #feedback-dialog::backdrop { background: rgba(10, 16, 10, .55); }
+  #feedback-dialog form { display: flex; flex-direction: column; gap: .75rem; }
+</style>
 </head>
 <body>
 <a href="#main" id="skip" class="btn-gold sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">Skip to content</a>
@@ -35,8 +44,7 @@
     <nav class="mr-2 hidden gap-1 md:flex" aria-label="Main">
       <a class="navlink" href="{% url 'home' %}"{% if request.resolver_match.url_name == 'home' %} aria-current="page"{% endif %}>Home</a>
       <a class="navlink" href="{% url 'menu' %}"{% if request.resolver_match.url_name == 'menu' %} aria-current="page"{% endif %}>Menu</a>
-      <a class="navlink" href="{% url 'order_track' %}"{% if request.resolver_match.url_name == 'order_track' %} aria-current="page"{% endif %}>Order</a>
-      <a class="navlink" href="{% url 'staff' %}"{% if request.resolver_match.url_name == 'staff' %} aria-current="page"{% endif %}>Staff</a>
+      <a class="navlink" href="{% url 'order_track' %}"{% if request.resolver_match.url_name == 'order_track' %} aria-current="page"{% endif %}>Track order</a>
     </nav>
     <button class="icon-btn" data-action="toggle-theme" id="theme-btn" aria-label="Switch theme">
       <svg class="size-5 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.500Z"/></svg>
@@ -82,7 +90,7 @@
     </div>
     <div>
       <h2 class="text-lg font-semibold">Follow</h2>
-      <p class="mt-3 text-sm text-white/80">Hargeisa, Somaliland</p>
+      <p class="mt-3 text-sm text-white/80">Riyadh, Saudi Arabia</p>
       <ul class="mt-2 flex flex-wrap gap-x-3 text-sm font-semibold">
         <li><a class="inline-flex min-h-11 min-w-11 items-center justify-center hover:text-gold-hover" href="https://www.instagram.com/" target="_blank" rel="noopener">Instagram</a></li>
         <li><a class="inline-flex min-h-11 min-w-11 items-center justify-center hover:text-gold-hover" href="https://x.com/" target="_blank" rel="noopener">X</a></li>
@@ -98,7 +106,7 @@
       <p id="news-msg" role="status" class="mt-2 text-sm text-gold-hover"></p>
     </form>
   </div>
-  <p class="wrap border-t border-white/15 py-5 text-xs text-white/70">© <span id="year"></span> 9ONE CAFÉ</p>
+  <div class="wrap flex items-center justify-between gap-3 border-t border-white/15 py-3 text-xs text-white/70"><p>© <span id="year"></span> 9ONE CAFÉ</p><div class="flex items-center gap-4"><button type="button" class="inline-flex min-h-11 items-center hover:text-gold-hover" onclick="document.getElementById('feedback-dialog').showModal()">Feedback</button><a class="inline-flex min-h-11 items-center hover:text-gold-hover" href="{% url 'staff' %}">Staff sign in</a></div></div>
 </footer>
 
 <!-- ===================== CART DRAWER ===================== -->
@@ -106,7 +114,7 @@
   <div class="flex items-center justify-between border-b border-line p-3"><h2 id="cart-title" class="pl-2 text-2xl font-semibold">Your order</h2>
     <button class="icon-btn text-2xl" data-action="close" aria-label="Close your order">×</button></div>
   <div class="border-b border-line px-4 py-3">
-    <label class="block text-sm font-semibold">Pickup branch
+    <label class="block text-sm font-semibold">Branch
       <select id="cart-branch" name="branch" form="branch-fallback" class="field mt-1" data-branch>
         {% for b in branches %}<option value="{{ b.id }}" {% if current_branch and b.id == current_branch.id %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
       </select>
@@ -116,17 +124,15 @@
   </div>
   <ul id="cart-items" class="flex-1 divide-y divide-line overflow-y-auto px-4"></ul>
   <div id="cart-foot" class="space-y-3 border-t border-line p-4" hidden>
-    <label id="reward-row" class="flex min-h-11 items-center gap-3 text-sm"><input id="use-reward" type="checkbox" class="size-5 accent-forest"><span>Use a reward (200 points) for one free drink</span></label>
     <dl class="space-y-1 text-sm">
       <div class="flex justify-between"><dt class="text-muted">Subtotal</dt><dd id="subtotal"></dd></div>
-      <div class="flex justify-between" id="discount-row"><dt class="text-muted">Reward</dt><dd id="discount"></dd></div>
       <div class="flex justify-between" id="tax-row"><dt class="text-muted">Tax</dt><dd id="tax"></dd></div>
       <div class="flex justify-between text-lg font-bold"><dt>Total</dt><dd id="total"></dd></div>
     </dl>
-    <button class="btn-gold min-h-12 w-full" id="checkout" data-action="checkout">Place pickup order</button>
+    <button class="btn-gold min-h-12 w-full" id="checkout" data-action="checkout">Send order</button>
     <a href="{% url 'order_track' %}" class="block text-center text-sm font-semibold text-muted underline">Track your orders</a>
     <p id="cart-note" role="status" class="text-center text-sm font-semibold" hidden></p>
-    <p class="text-center text-xs text-muted">Demo checkout. No payment is taken.</p>
+    <p class="text-center text-xs text-muted">Pay after ordering: at the counter or by mobile money.</p>
   </div>
   <div id="cart-empty" class="flex-1 py-12 text-center">
     <p class="font-display text-2xl">Your order is empty</p>
@@ -147,8 +153,30 @@
   <a class="tab" href="{% url 'menu' %}"{% if request.resolver_match.url_name == 'menu' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h1.5a2.5 2.5 0 0 1 0 5H16M8 3v3M12 3v3"/></svg>Menu</a>
   <button class="tab" data-action="open-cart" id="cart-tab"><span class="relative"><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6L5 8ZM9 9V6a3 3 0 0 1 6 0v3"/></svg><span data-badge hidden class="absolute -top-1.5 -right-2.5 min-w-5 rounded-full bg-gold px-1 text-center text-[11px] leading-5 font-bold text-on-gold"></span></span>My order</button>
   <a class="tab" href="{% url 'order_track' %}"{% if request.resolver_match.url_name == 'order_track' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Track</a>
-  <a class="tab" href="{% url 'staff' %}"{% if request.resolver_match.url_name == 'staff' %} aria-current="page"{% endif %}><svg class="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Staff</a>
 </nav>
+
+<!-- ===================== FEEDBACK ===================== -->
+<dialog id="feedback-dialog" class="card text-center">
+  <form method="post" action="{% url 'feedback' %}">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" name="page" value="{{ request.path }}">
+    <h2 class="text-xl font-semibold">Tell us what you think</h2>
+    <label class="mt-3 text-left text-sm font-semibold">Rating (optional)
+      <select name="rating" class="field mt-1 w-full">
+        <option value="">No rating</option>
+        {% for i in "12345" %}<option value="{{ i }}">{{ i }} / 5</option>{% endfor %}
+      </select>
+    </label>
+    <textarea name="text" rows="4" maxlength="500" required
+      placeholder="What went well, or what should we improve?"
+      class="field mt-3 w-full"></textarea>
+    <div class="mt-4 flex gap-2">
+      <button type="button" class="btn-line flex-1" data-action="close">Cancel</button>
+      <button class="btn-gold flex-1">Send feedback</button>
+    </div>
+  </form>
+</dialog>
 
 <div id="toast" role="status" class="pointer-events-none fixed inset-x-4 bottom-20 z-40 mx-auto w-fit max-w-md rounded-2xl bg-forest-deep px-5 py-3 text-center text-sm font-semibold text-white opacity-0 shadow-lg ring-1 ring-gold transition-opacity duration-200 lg:bottom-6"></div>
 

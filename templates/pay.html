@@ -23,7 +23,11 @@
 <section>
   <div class="wrap max-w-xl py-10">
     <h1 class="text-3xl font-semibold sm:text-4xl">Pay order #{{ order.number }}</h1>
-    {% if order.paid %}
+    {% if cancelled %}
+    <div class="card mt-6 p-4 text-center">
+      <p class="font-semibold">This order was cancelled. There is nothing to pay.</p>
+    </div>
+    {% elif order.paid %}
     <div class="card mt-6 p-4 text-center">
       <p class="font-semibold">This order has already been paid — no payment needed.</p>
       <p class="mt-1 text-sm text-muted">If you were charged by mistake, please see our staff.</p>
@@ -37,6 +41,7 @@
     </p>
 
     <form method="get" class="card mt-6 grid gap-3 p-4">
+      {% if key %}<input type="hidden" name="k" value="{{ key }}">{% endif %}
       <label class="text-sm font-semibold">Payment method
         <select name="m" class="field mt-1">
           <option value="">Choose a method…</option>
@@ -67,7 +72,7 @@
     {% if ussd %}
     <button class="btn-line mt-3 px-5 text-sm" onclick="document.getElementById('fb-dialog').showModal()">Feedback</button>
     <dialog id="fb-dialog" class="card text-center" style="width:min(92vw,24rem)">
-      <form method="post" action="{% url 'pay_feedback' order.number %}">
+      <form method="post" action="{% url 'pay_feedback' order.number %}{% if key %}?k={{ key|urlencode }}{% endif %}">
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
         <h2 class="text-xl font-semibold">How was your experience?</h2>

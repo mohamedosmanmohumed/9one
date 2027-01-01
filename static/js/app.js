@@ -87,13 +87,7 @@ function renderCart() {
     tableEl.hidden = !cart.table;
     if (cart.table) tableEl.textContent = `Table ${cart.table.label} · ${cart.table.branch}`;
   }
-  const rewardRow = $('#reward-row'), useReward = $('#use-reward');
-  if (rewardRow) rewardRow.hidden = !cart.discount_eligible;
-  if (useReward && !cart.discount_eligible) useReward.checked = false;
-  if (useReward) useReward.checked = !!cart.reward;
   $('#subtotal').textContent = money(cart.subtotal);
-  $('#discount-row').hidden = !cart.discount;
-  $('#discount').textContent = '− ' + money(cart.discount);
   const taxRow = $('#tax-row');
   if (taxRow) { taxRow.hidden = !cart.tax; $('#tax').textContent = money(cart.tax); }
   $('#total').textContent = money(cart.total);
@@ -120,11 +114,17 @@ function updateCartBar() {
 async function refreshCart() {
   cart = await api('cart');
   renderCart();
+  if (cart.notice) toast(cart.notice);
 }
 
 async function cartAction(path, body) {
-  cart = await api(path, body);
-  renderCart();
+  try {
+    cart = await api(path, body);
+    renderCart();
+  } catch (e) {
+    toast(e.message);
+    refreshCart().catch(() => {});
+  }
 }
 
 /* ---------- Menu card picks ---------- */
@@ -171,12 +171,14 @@ async function toggleFav(btn) {
     btn.classList.toggle('text-muted', !on);
     const svg = btn.querySelector('svg');
     if (svg) svg.setAttribute('fill', on ? 'currentColor' : 'none');
+    if (favOnly) filterMenu();
   } catch (e) { toast(e.message); }
 }
 
 /* ---------- Menu filter ---------- */
 let activeCat = 'All';
 let activeKind = 'all';
+let favOnly = false;
 const kindMatches = (card) => activeKind === 'all' || card.dataset.kind === activeKind;
 function syncCategoryFilters() {
   const cats = new Set(['All']);
@@ -196,7 +198,8 @@ function filterMenu() {
   $$('#grid [data-card]').forEach((card) => {
     const ok = kindMatches(card)
       && (activeCat === 'All' || card.dataset.cat === activeCat)
-      && (!q || card.dataset.name.includes(q));
+      && (!q || card.dataset.name.includes(q))
+      && (!favOnly || card.querySelector('[data-fav]')?.getAttribute('aria-pressed') === 'true');
     card.hidden = !ok;
     if (ok) shown++;
   });
@@ -208,11 +211,16 @@ function filterMenu() {
 
 /* ---------- Events ---------- */
 document.addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-action], [data-theme-choice], [data-fav], [data-quick], [data-add], [data-pick], [data-cart], [data-cat], [data-kind]');
+  const el = e.target.closest('[data-action], [data-theme-choice], [data-fav], [data-quick], [data-add], [data-pick], [data-cart], [data-cat], [data-kind], #fav-filter');
   if (!el) return;
 
   if (el.dataset.themeChoice) return setTheme(el.dataset.themeChoice, el);
   if (el.dataset.fav) return toggleFav(el);
+  if (el.id === 'fav-filter') {
+    favOnly = !favOnly;
+    el.setAttribute('aria-pressed', favOnly);
+    return filterMenu();
+  }
 
   const action = el.dataset.action;
   if (action === 'toggle-theme') return setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', el);
@@ -220,7 +228,8 @@ document.addEventListener('click', async (e) => {
   if (action === 'close') { $$('dialog[open]').forEach((d) => d.close()); return; }
   if (action === 'reset-search') {
     const s = $('#search'); if (s) s.value = '';
-    activeCat = 'All'; activeKind = 'all';
+    activeCat = 'All'; activeKind = 'all'; favOnly = false;
+    $('#fav-filter')?.setAttribute('aria-pressed', 'false');
     $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.kind === 'all' ? 'true' : 'false'));
     syncCategoryFilters(); filterMenu(); return;
   }
@@ -290,20 +299,13 @@ document.addEventListener('click', async (e) => {
 $('#search')?.addEventListener('input', filterMenu);
 $$('dialog').forEach((d) => d.addEventListener('click', (e) => e.target === d && d.close()));
 
-/* Cart drawer branch picker + reward checkbox */
+/* Cart drawer branch picker */
 $('#cart-branch')?.addEventListener('change', async (e) => {
   try {
     await api('branch', { id: e.target.value });
     await refreshCart();
   } catch (err) { toast(err.message); }
 });
-$('#use-reward')?.addEventListener('change', async (e) => {
-  try {
-    cart = await api('cart/reward', { on: e.target.checked });
-    renderCart();
-  } catch (err) { toast(err.message); }
-});
-
 /* Newsletter is a demo form */
 $('#newsletter')?.addEventListener('submit', (e) => {
   e.preventDefault();

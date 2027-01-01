@@ -13,9 +13,17 @@ from .staff_views import staff_profile
 
 def jbody(request):
     try:
-        return json.loads(request.body or b'{}')
-    except json.JSONDecodeError:
+        data = json.loads(request.body or b'{}')
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def to_int(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def err(message, status=400):
@@ -24,12 +32,9 @@ def err(message, status=400):
 
 def cart_payload(request):
     branch = customer.current_branch(request)
-    cust = customer.get_customer(request)
-    use_reward = bool(request.session.get('9one-reward'))
-    totals = customer.cart_totals(request, branch, use_reward)
+    removed = customer.prune_cart(request)
+    totals = customer.cart_totals(request, branch)
     lines = totals['lines']
-    drinks = [l['unit'] for l in lines if l['cat'] != 'Pastries']
-    eligible = cust.points >= 200 and bool(drinks)
     block = ''
     if branch is not None and branch.paused:
         block = f'{branch.name} is not taking online orders right now. Choose another branch.'
@@ -49,13 +54,11 @@ def cart_payload(request):
                                        'qty', 'unit', 'total')},
                    'art': _art_for(l['id'])} for l in lines],
         'subtotal': totals['subtotal'],
-        'discount': totals['discount'] if use_reward else 0,
         'tax': totals['tax'],
-        'discount_eligible': eligible,
-        'reward': bool(use_reward and totals['discount']),
         'total': totals['total'],
         'block': block,
-        'points': cust.points,
+        'notice': ('Something in your order is no longer on the menu, '
+                   'so we removed it.' if removed else ''),
     }
 
 
@@ -89,7 +92,7 @@ def api_cart_add(request):
     branch = customer.current_branch(request)
     if branch is not None and (branch.paused or not branch.customer_ordering):
         return err(f'{branch.name} is not taking online orders right now.', 409)
-    qty = max(1, min(20, int(d.get('qty') or 1)))
+    qty = max(1, min(20, to_int(d.get('qty'), 1)))
     if not customer.add_to_cart(request, item.slug, d.get('choice') or {}, qty, branch):
         return err('That item is sold out', 409)
     return JsonResponse(cart_payload(request))
@@ -99,10 +102,10 @@ def api_cart_add(request):
 def api_cart_update(request):
     d = jbody(request)
     cart = customer.get_cart(request)
-    i = int(d.get('i') or -1)
+    i = to_int(d.get('i'), -1)
     if not 0 <= i < len(cart):
         return err('Item not found', 404)
-    qty = int(d.get('qty') or 0)
+    qty = to_int(d.get('qty'), 0)
     if qty < 1:
         cart.pop(i)
     else:
@@ -115,18 +118,10 @@ def api_cart_update(request):
 def api_cart_remove(request):
     d = jbody(request)
     cart = customer.get_cart(request)
-    i = int(d.get('i') or -1)
+    i = to_int(d.get('i'), -1)
     if 0 <= i < len(cart):
         cart.pop(i)
     customer.save_cart(request, cart)
-    return JsonResponse(cart_payload(request))
-
-
-@require_POST
-def api_cart_reward(request):
-    d = jbody(request)
-    request.session['9one-reward'] = bool(d.get('on'))
-    request.session.modified = True
     return JsonResponse(cart_payload(request))
 
 
@@ -136,6 +131,9 @@ def api_cart_checkout(request):
     if blocked:
         return blocked
     branch = customer.current_branch(request)
+    if customer.prune_cart(request):
+        return err('Something in your order is no longer on the menu. '
+                   'Check your order and send it again.', 409)
     order, message = customer.checkout(request, branch)
     if order is None:
         return err(message)
@@ -165,7 +163,7 @@ def api_staff_orders_ping(request):
         qs = Order.objects.filter(branch_id=at)
     else:
         qs = Order.objects.filter(branch=p.branch)
-    numbers = list(qs.exclude(status=Order.STATUS_DONE)
+    numbers = list(qs.exclude(status__in=Order.CLOSED)
                    .values_list('number', flat=True))
     return JsonResponse({'orders': numbers})
 

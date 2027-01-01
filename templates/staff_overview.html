@@ -60,4 +60,22 @@
   <p class="mt-2 text-sm text-muted">No feedback yet.</p>
   {% endif %}
 </section>
+<section class="card mt-4 p-4"><h2 class="text-xl font-semibold">General feedback</h2>
+  {% if site_feedback_count %}
+  <p class="mt-1 text-sm text-muted">{{ site_feedback_count }} message{{ site_feedback_count|pluralize }} from customers</p>
+  <ul class="mt-3 divide-y divide-line">
+    {% for f in site_feedback %}
+    <li class="py-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        {% if f.stars %}<span class="text-gold tracking-wider">{{ f.stars }}</span>{% endif %}
+        <span class="text-xs text-muted">{{ f.page|default:"site" }}{% if f.branch %} · {{ f.branch }}{% endif %} · {{ f.when|date:"d M H:i" }}</span>
+      </div>
+      <p class="mt-1 text-sm">{{ f.text }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mt-2 text-sm text-muted">No general feedback yet.</p>
+  {% endif %}
+</section>
 {% endblock %}

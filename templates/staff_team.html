@@ -29,7 +29,7 @@
     </form>
     <form method="post" action="{% url 'staff_member_update' t.id %}">
       {% csrf_token %}<input type="hidden" name="field" value="on_shift"><input type="hidden" name="value" value="{% if t.on_shift %}0{% else %}1{% endif %}"><input type="hidden" name="at" value="{{ at }}">
-      <button class="pill w-28" aria-pressed="{{ t.on_shift }}">{{ t.on_shift|yesno:'On shift,Off shift' }}</button>
+      <button class="pill w-28" aria-pressed="{{ t.on_shift|yesno:'true,false' }}">{{ t.on_shift|yesno:'On shift,Off shift' }}</button>
     </form>
     {% if t.id != me.staff_id %}
     <form method="post" action="{% url 'staff_member_delete' t.id %}" onsubmit="return confirm('Delete this staff member? They will no longer be able to sign in. This cannot be undone.')">

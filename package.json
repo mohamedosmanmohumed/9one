@@ -2,6 +2,9 @@
   "name": "9one-cafe",
   "private": true,
   "type": "module",
-  "scripts": { "build": "node build.mjs" },
+  "scripts": {
+    "build": "node build.mjs",
+    "css": "tailwindcss -i src/styles.css -o static/css/styles.css --minify"
+  },
   "devDependencies": { "tailwindcss": "^4", "@tailwindcss/cli": "^4" }
 }

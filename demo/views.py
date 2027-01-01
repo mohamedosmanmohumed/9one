@@ -3,14 +3,38 @@ import random
 
 from django.contrib import messages
 from django.db.models import Q
+from django.utils.crypto import constant_time_compare
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils import timezone
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from . import customer
-from .models import MenuCategory, MenuItem, Order, OrderFeedback
+from .models import (MenuCategory, MenuItem, Order, OrderFeedback,
+                     SiteFeedback)
+from .staff_views import staff_profile
 
 TRACK_STEPS = ['Order received', 'Being prepared', 'Ready', 'Enjoy!']
+
+
+def safe_next(request, url, fallback):
+    """`url` only if it stays on this site."""
+    if url and url_has_allowed_host_and_scheme(
+            url, allowed_hosts={request.get_host()},
+            require_https=request.is_secure()):
+        return url
+    return fallback
+
+
+def _may_pay(request, order):
+    """The person who ordered, staff, or someone holding the receipt's QR."""
+    token = request.session.get(customer.SESSION_CUSTOMER)
+    if token and token == order.customer_token:
+        return True
+    if staff_profile(request):
+        return True
+    key = request.GET.get('k', '')
+    return bool(key) and constant_time_compare(key, customer.pay_key(order.number))
 
 
 def tracking_data(request):
@@ -41,7 +65,9 @@ def tracking_data(request):
                     when = datetime.datetime.fromisoformat(raw_at)
                 except ValueError:
                     pass
-            if i == 0 or o.status == Order.STATUS_DONE or o.status > i:
+            if o.status == Order.STATUS_CANCELLED:
+                state = 'todo'
+            elif i == 0 or o.status == Order.STATUS_DONE or o.status > i:
                 state = 'done'
             elif o.status == i:
                 state = 'current'
@@ -52,15 +78,18 @@ def tracking_data(request):
                           'at': when.isoformat() if when else None,
                           'at_label': when.strftime('%H:%M') if when else ''})
         lines = [{'qty': l.get('qty', 1),
-                  'name': items[l['id']].name if l.get('id') in items
-                  else 'Removed item',
+                  'name': l.get('name') or (items[l['id']].name
+                          if l.get('id') in items else 'Removed item'),
                   'choice': ', '.join((l.get('choice') or {}).values())}
                  for l in o.lines]
         done = sum(1 for s in steps if s['state'] == 'done')
         has_now = any(s['state'] == 'current' for s in steps)
         fill = 100 if done == len(TRACK_STEPS) else round(
             (done + (0.5 if has_now else 0)) / len(TRACK_STEPS) * 100)
+        cancelled = o.status == Order.STATUS_CANCELLED
         rows.append({'id': o.id, 'number': o.number, 'status': o.status,
+                     'cancelled': cancelled,
+                     'pay_url': '' if o.paid or cancelled else f'/pay/{o.number}/',
                      'paid': o.paid, 'total': float(o.total) / 100,
                      'created': o.created_at.isoformat(),
                      'created_label': o.created_at.strftime('%d %b, %H:%M'),
@@ -114,7 +143,11 @@ def _cards(request):
 
 def home(request):
     ctx = _cards(request)
-    ctx['signatures'] = random.sample(ctx['cards'], min(4, len(ctx['cards'])))
+    # Items the team marked as featured come first; random picks fill the rest.
+    cards = [c for c in ctx['cards'] if not c['sold_out']]
+    picks = random.sample(cards, len(cards))
+    picks.sort(key=lambda c: not c['item'].is_featured)
+    ctx['signatures'] = picks[:4]
     return render(request, 'home.html', ctx)
 
 
@@ -137,6 +170,10 @@ def pay(request, number):
     """Customer payment page: pick a mobile-money method and currency,
     get the USSD code (e.g. *883*517777*11*50#) to dial or scan."""
     order = get_object_or_404(Order, number=number)
+    if not _may_pay(request, order):
+        return page_not_found(request)
+    if order.status == Order.STATUS_CANCELLED:
+        return render(request, 'pay.html', {'order': order, 'cancelled': True})
     if order.paid:
         return render(request, 'pay.html', {'order': order, 'paid': True})
     branch = order.branch
@@ -162,6 +199,7 @@ def pay(request, number):
         'merchant': branch.merchant, 'rate': branch.usd_to_slsh,
         'tax_names': ', '.join(t['name'] for t in order.tax_lines),
         'slsh_total': slsh_total,
+        'key': request.GET.get('k', ''),
     })
 
 
@@ -169,6 +207,8 @@ def pay(request, number):
 def pay_feedback(request, number):
     """Star rating + comment left from the pay page."""
     order = get_object_or_404(Order, number=number)
+    if not _may_pay(request, order):
+        return page_not_found(request)
     try:
         rating = int(request.POST.get('rating') or 0)
     except (TypeError, ValueError):
@@ -178,15 +218,39 @@ def pay_feedback(request, number):
         OrderFeedback.objects.update_or_create(
             order=order, defaults={'rating': rating, 'text': text})
         messages.success(request, 'Thanks for your feedback!')
-    nxt = request.POST.get('next') or f'/pay/{order.number}/'
+    nxt = safe_next(request, request.POST.get('next'), f'/pay/{order.number}/')
     sep = '&' if '?' in nxt else '?'
     return redirect(f'{nxt}{sep}fb=1')
 
 
 @require_POST
+def feedback(request):
+    """General customer feedback, reachable from any page."""
+    cust = customer.get_customer(request)
+    text = request.POST.get('text', '').strip()[:500]
+    nxt = safe_next(request, request.POST.get('next'), 'home')
+    if not text:
+        messages.error(request, 'Please write a short message first.')
+        return redirect(nxt)
+    try:
+        rating = int(request.POST.get('rating') or 0)
+    except (TypeError, ValueError):
+        rating = 0
+    SiteFeedback.objects.create(
+        rating=rating if 1 <= rating <= 5 else None,
+        text=text,
+        page=(request.POST.get('page') or request.path)[:200],
+        branch=customer.current_branch(request),
+        customer_token=cust.token,
+    )
+    messages.success(request, 'Thanks for your feedback!')
+    return redirect(nxt)
+
+
+@require_POST
 def branch_select(request):
     customer.set_branch(request, request.POST.get('branch'))
-    return redirect(request.POST.get('next') or 'menu')
+    return redirect(safe_next(request, request.POST.get('next'), 'menu'))
 
 
 @require_POST
@@ -201,4 +265,4 @@ def favorite_toggle(request, slug):
             favs.append(slug)
         cust.favorites = favs
         cust.save(update_fields=['favorites'])
-    return redirect(request.META.get('HTTP_REFERER') or 'menu')
+    return redirect(safe_next(request, request.META.get('HTTP_REFERER'), 'menu'))

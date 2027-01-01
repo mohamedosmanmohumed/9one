@@ -2,7 +2,8 @@ from django.contrib import admin
 
 from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
                      MenuCategory, MenuItem, MenuItemIngredient, MenuItemSize,
-                     Order, OrderFeedback, PaymentMethod, Stock, StockItem,
+                     Order, OrderFeedback, PaymentMethod, SiteFeedback,
+                     Stock, StockItem,
                      StockLevel, StockTransaction, Supplier)
 
 
@@ -46,5 +47,6 @@ admin.site.register(Asset)
 admin.site.register(AssetEvent)
 admin.site.register(Order)
 admin.site.register(OrderFeedback)
+admin.site.register(SiteFeedback)
 admin.site.register(PaymentMethod)
 admin.site.register(MenuCategory)

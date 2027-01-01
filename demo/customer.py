@@ -8,6 +8,7 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 
 from django.core import signing
+from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -197,6 +198,12 @@ def set_table(request, table_id):
     return set_branch(request, t.branch_id)
 
 
+def pay_key(number):
+    """Signature printed in a receipt's payment QR, so that order numbers
+    alone (which are sequential) don't open other people's orders."""
+    return signing.Signer(salt='9one-pay').signature(str(number))
+
+
 def table_token(table):
     """Signed, unforgeable token embedded in the table's printed QR code."""
     return signing.dumps({'t': table.id}, salt=TABLE_QR_SALT)
@@ -240,51 +247,92 @@ def sold_out_slugs(branch):
 
 def cart_lines(request, branch=None, entries=None):
     """Cart lines enriched with menu item data for display/checkout.
-    `entries` overrides the session cart (used by the staff order page)."""
-    items = {i.slug: i for i in
-             MenuItem.objects.filter(is_available=True).prefetch_related('sizes')}
+    `entries` overrides the session cart (used for staff drafts and for the
+    lines of an existing order). Order lines carry the `unit` price and
+    `name` they were sold at, which win over today's menu."""
+    items = {i.slug: i for i in MenuItem.objects.prefetch_related('sizes')}
     sold_out = sold_out_slugs(branch)
     lines = []
     for entry in (get_cart(request) if entries is None else entries):
         item = items.get(entry.get('id'))
-        if item is None:
+        sold = 'unit' in entry          # already part of a placed order
+        if not sold and (item is None or not item.is_available):
             continue
         choice = entry.get('choice') or {}
-        qty = max(1, min(20, int(entry.get('qty') or 1)))
-        unit = unit_price(item, choice)
+        qty = max(1, min(50 if sold else 20, int(entry.get('qty') or 1)))
+        unit = entry['unit'] if sold else unit_price(item, choice)
+        name = entry.get('name') or (item.name if item else 'Removed item')
         lines.append({
-            'id': item.slug, 'name': item.name, 'cat': item.category,
-            'art': item.art, 'color': item.color, 'image': item.image,
+            'id': entry.get('id'), 'name': name,
+            'cat': item.category if item else '',
+            'kind': item.kind if item else '',
+            'art': item.art if item else '', 'color': item.color if item else '',
+            'image': item.image if item else None,
             'choice': choice, 'choice_text': describe(choice),
             'qty': qty, 'unit': unit, 'total': unit * qty,
-            'sold_out': item.slug in sold_out,
+            'sold_out': entry.get('id') in sold_out,
         })
     return lines
 
 
-def cart_totals(request, branch=None, use_reward=False, entries=None):
-    lines = cart_lines(request, branch, entries)
-    subtotal = sum(l['total'] for l in lines)
-    cust = None
-    if use_reward:
-        cust = get_customer(request)
-    drinks = [l['unit'] for l in lines if l['cat'] != 'Pastries']
-    discount = 0
-    if cust is not None and cust.points >= 200 and drinks:
-        discount = min(drinks)
-    taxes = []
-    tax = 0
+def snapshot(lines):
+    """What gets stored on an Order: prices are frozen at the time of sale."""
+    return [{'id': l['id'], 'choice': l['choice'], 'qty': l['qty'],
+             'unit': l['unit'], 'name': l['name']} for l in lines]
+
+
+def taxes_for(branch, base):
+    """([{name, percent, amount}], total tax) on `base` cents."""
+    taxes, tax = [], 0
     if branch is not None:
-        base = Decimal(subtotal - discount)
         for tx in branch.taxes.all():
-            amt = int((base * tx.percent / 100)
+            amt = int((Decimal(base) * tx.percent / 100)
                       .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
             taxes.append({'name': tx.name, 'percent': float(tx.percent),
                           'amount': amt})
             tax += amt
-    return {'lines': lines, 'subtotal': subtotal,
-            'discount': discount, 'tax': tax, 'taxes': taxes,
-            'total': subtotal - discount + tax}
+    return taxes, tax
+
+
+def cart_totals(request, branch=None, entries=None):
+    lines = cart_lines(request, branch, entries)
+    subtotal = sum(l['total'] for l in lines)
+    taxes, tax = taxes_for(branch, subtotal)
+    return {'lines': lines, 'subtotal': subtotal, 'tax': tax, 'taxes': taxes,
+            'total': subtotal + tax}
+
+
+def prune_cart(request):
+    """Drop cart entries whose item has left the menu, so line numbers in the
+    drawer always match the stored cart. Returns True if anything went."""
+    cart = get_cart(request)
+    if not cart:
+        return False
+    live = set(MenuItem.objects.filter(is_available=True)
+               .values_list('slug', flat=True))
+    kept = [e for e in cart if e.get('id') in live]
+    if len(kept) == len(cart):
+        return False
+    save_cart(request, kept)
+    return True
+
+
+def create_order(**fields):
+    """Create an Order with the next number, retrying if two tills collide."""
+    for attempt in range(5):
+        number = (Order.objects.aggregate(m=Max('number'))['m'] or 1000) + 1
+        try:
+            with transaction.atomic():
+                return Order.objects.create(number=number, **fields)
+        except IntegrityError:
+            if attempt == 4:
+                raise
+
+
+def settle(order):
+    """Mark an order paid, once. Cancelled orders can't be paid."""
+    return bool(Order.objects.filter(pk=order.pk, paid=False)
+                .exclude(status=Order.STATUS_CANCELLED).update(paid=True))
 
 
 def add_to_cart(request, item_slug, choice, qty=1, branch=None):
@@ -296,7 +344,10 @@ def add_to_cart(request, item_slug, choice, qty=1, branch=None):
     cust = get_customer(request)
     milk = (cust.profile or {}).get('milk') or 'Whole'
     merged = default_choice(item, milk)
-    merged.update({k: str(v)[:30] for k, v in (choice or {}).items()})
+    allowed = _extras(item)
+    if isinstance(choice, dict):        # ignore anything the item doesn't offer
+        merged.update({k: v for k, v in choice.items()
+                       if isinstance(v, str) and v in allowed.get(k, {})})
     choice = merged
     cart = get_cart(request)
     text = describe(choice)
@@ -339,7 +390,7 @@ def open_table_order(table):
     if table is None:
         return None
     return (Order.objects.filter(table=table, paid=False)
-            .exclude(status=Order.STATUS_DONE)
+            .exclude(status__in=Order.CLOSED)
             .order_by('-created_at').first())
 
 
@@ -355,19 +406,21 @@ def merge_order_lines(entries):
         fresh = int(e.get('fresh') or 0)
         text = describe(ech)
         for m in out:
-            if m['id'] == eid and describe(m['choice']) == text:
+            if (m['id'] == eid and describe(m['choice']) == text
+                    and m.get('unit') == e.get('unit')):
                 m['qty'] = min(50, int(m.get('qty') or 1) + eqty)
                 m['fresh'] = int(m.get('fresh') or 0) + fresh
                 break
         else:
             row = {'id': eid, 'choice': ech, 'qty': eqty}
+            row.update({k: e[k] for k in ('unit', 'name') if k in e})
             if fresh:
                 row['fresh'] = fresh
             out.append(row)
     return out
 
 
-def checkout(request, branch, use_reward=False):
+def checkout(request, branch):
     """Turn the session cart into an Order. Returns (order, error)."""
     if branch is None:
         return None, 'Choose a pickup branch first.'
@@ -375,7 +428,7 @@ def checkout(request, branch, use_reward=False):
         return None, f'{branch.name} is not taking online orders right now.'
     if not branch.customer_ordering:
         return None, f'{branch.name} is browse-only right now — our staff can take your order.'
-    totals = cart_totals(request, branch, use_reward)
+    totals = cart_totals(request, branch)
     lines = totals['lines']
     if not lines:
         return None, 'Your order is empty.'
@@ -383,26 +436,17 @@ def checkout(request, branch, use_reward=False):
     if gone:
         return None, f'{gone["name"]} is sold out at {branch.name}. Remove it or change branch.'
 
-    number = (Order.objects.aggregate(m=Max('number'))['m'] or 1000) + 1
     cust = get_customer(request)
     table = current_table(request)
     if table is not None and table.branch_id != branch.id:
         table = None
-    order = Order.objects.create(
-        number=number, branch=branch, table=table,
+    order = create_order(
+        branch=branch, table=table,
         customer=(cust.profile.get('name') or 'Guest').strip() or 'Guest',
-        customer_token=cust.token,
-        lines=[{'id': l['id'], 'choice': l['choice'], 'qty': l['qty']}
-               for l in lines],
-        total=totals['total'], tax=totals['tax'],
-        tax_lines=totals['taxes'],
+        customer_token=cust.token, lines=snapshot(lines),
+        total=totals['total'], tax=totals['tax'], tax_lines=totals['taxes'],
     )
-    # Loyalty: points roughly track spend; using a reward costs 200 points.
-    cust.points = max(0, cust.points + totals['subtotal']
-                      - (200 if totals['discount'] else 0))
-    cust.save(update_fields=['points'])
     save_cart(request, [])
-    request.session.pop('9one-reward', None)
     _clear_table(request)   # the scan token is single-use
     request.session.modified = True
     return order, None

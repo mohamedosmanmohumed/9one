@@ -3,6 +3,8 @@
 @source "./app.js";
 @source "./staff.js";
 @source "../templates";
+@source "../static/js";
+@source "../demo/templatetags";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

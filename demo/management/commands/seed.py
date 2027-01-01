@@ -62,7 +62,7 @@ class Command(BaseCommand):
 
         for slug, name, cat, price, opt, art, color, desc in MENU:
             MenuItem.objects.get_or_create(slug=slug, defaults={
-                'name': name, 'category': cat, 'price': price, 'opt': opt,
+                'name': name, 'category': cat, 'price': price * 100, 'opt': opt,
                 'kind': 'drink' if cat in DRINK_CATEGORIES else 'food',
                 'art': art, 'color': color, 'description': desc})
         for cat in MenuItem.objects.values_list('category', flat=True).distinct():
@@ -83,9 +83,11 @@ class Command(BaseCommand):
                 (1044, 70, b1, 'Reem', 3, [('latte', {}, 2), ('cinnamon', {}, 1)]),
             ]
             for no, mins, branch, customer, status, lines in specs:
-                order_lines = [{'id': slug, 'choice': choice, 'qty': qty}
+                order_lines = [{'id': slug, 'choice': choice, 'qty': qty,
+                                'unit': items[slug].price,
+                                'name': items[slug].name}
                                for slug, choice, qty in lines]
-                total = sum(items[l['id']].price * l['qty'] for l in order_lines)
+                total = sum(l['unit'] * l['qty'] for l in order_lines)
                 Order.objects.create(number=no, branch=branch, customer=customer,
                                      status=status, lines=order_lines, total=total,
                                      created_at=now - timedelta(minutes=mins))

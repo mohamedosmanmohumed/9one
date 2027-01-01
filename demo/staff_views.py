@@ -11,7 +11,7 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.db.models import Avg, Count, Max, Sum
+from django.db.models import Avg, Count, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -22,8 +22,9 @@ from django.views.decorators.http import require_POST
 from . import customer
 from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
                      Expense, MenuCategory, MenuItem, MenuItemIngredient,
-                     Order, OrderFeedback, PaymentMethod, StaffProfile,
-                     Stock, StockItem, StockLevel, StockTransaction, Supplier)
+                     Order, OrderFeedback, PaymentMethod, SiteFeedback,
+                     StaffProfile, Stock, StockItem, StockLevel,
+                     StockTransaction, Supplier)
 
 PAGES = {
     StaffProfile.ROLE_ADMIN: [('overview', 'Overview'),
@@ -122,9 +123,11 @@ def staff_index(request):
 
 
 def staff_login(request):
-    if staff_profile(request):
-        return redirect('staff_orders')
-    error = ''
+    off_shift = 'You are off shift. Ask a manager to put you on shift.'
+    current = staff_profile(request)
+    if current and current.on_shift:
+        return redirect('staff')
+    error = off_shift if current else ''
     if request.method == 'POST':
         user = authenticate(request,
                             username=request.POST.get('username', '').strip(),
@@ -138,7 +141,7 @@ def staff_login(request):
                             else ('staff_order'
                                   if p.role == StaffProfile.ROLE_CASHIER
                                   else 'staff_orders'))
-        error = 'Invalid username or password'
+        error = off_shift if p else 'Invalid username or password'
     return render(request, 'staff_login.html', {'error': error})
 
 
@@ -229,14 +232,14 @@ def _order_cart_ctx(request, p):
     entries = state.get('cart') or []
     totals = (customer.cart_totals(request, branch, entries=entries)
               if branch is not None else
-              {'lines': [], 'subtotal': 0, 'discount': 0, 'tax': 0,
+              {'lines': [], 'subtotal': 0, 'tax': 0,
                'taxes': [], 'total': 0})
     append_order = None
     aid = state.get('append')
     if aid and table is not None:
         append_order = Order.objects.filter(
             pk=aid, table=table, paid=False,
-        ).exclude(status=Order.STATUS_DONE).first()
+        ).exclude(status__in=Order.CLOSED).first()
         if append_order is None:
             state['append'] = None
     # Every open order at this table — customer QR orders and staff-taken
@@ -244,7 +247,7 @@ def _order_cart_ctx(request, p):
     open_orders = []
     if table is not None:
         for o in (Order.objects.filter(table=table, paid=False)
-                  .exclude(status=Order.STATUS_DONE)
+                  .exclude(status__in=Order.CLOSED)
                   .select_related('branch')
                   .order_by('created_at')[:6]):
             olines = o.lines or []
@@ -324,7 +327,7 @@ def staff_order(request, p):
         if raw not in ('', '0') and state.get('table'):
             oid = Order.objects.filter(
                 pk=raw, table_id=state['table'], paid=False,
-            ).exclude(status=Order.STATUS_DONE).values_list(
+            ).exclude(status__in=Order.CLOSED).values_list(
                 'id', flat=True).first()
             if oid is None:
                 messages.error(request, 'That order is closed or already paid.')
@@ -473,34 +476,30 @@ def staff_order_submit(request, p):
             aid = state.get('append')
             target = (Order.objects.filter(
                 pk=aid, table=table, branch=branch, paid=False)
-                .exclude(status=Order.STATUS_DONE).first()
+                .exclude(status__in=Order.CLOSED).first()
                 if aid and table is not None else None)
             if aid and target is None:
                 state['append'] = None
                 _order_save(request, key, state)
             if target is not None:
+                # Keep what was already sold at its original price; only
+                # legacy lines without a stored price are priced today.
+                old = [e if 'unit' in e else
+                       (customer.snapshot(customer.cart_lines(
+                           request, branch, entries=[e])) or [e])[0]
+                       for e in (target.lines or [])]
                 tagged = [dict(e, fresh=int(e.get('qty') or 1))
-                          for e in cart]
-                merged = _merge_order_lines(list(target.lines or [])
-                                            + tagged)
-                mtotals = customer.cart_totals(request, branch,
-                                               entries=merged)
-                fresh_map = {(e['id'], customer.describe(e['choice'])):
-                             int(e.get('fresh') or 0) for e in merged}
-                target.lines = []
-                for l in mtotals['lines']:
-                    row = {'id': l['id'], 'choice': l['choice'],
-                           'qty': l['qty']}
-                    f = fresh_map.get(
-                        (l['id'], customer.describe(l['choice'])))
-                    if f:
-                        row['fresh'] = f
-                    target.lines.append(row)
-                target.total = mtotals['total']
-                target.tax = mtotals['tax']
-                target.tax_lines = mtotals['taxes']
-                target.save(update_fields=['lines', 'total', 'tax',
-                                           'tax_lines'])
+                          for e in customer.snapshot(lines)]
+                target.lines = _merge_order_lines(old + tagged)
+                base = sum(l.get('unit', 0) * l['qty'] for l in target.lines)
+                target.tax_lines, target.tax = customer.taxes_for(branch, base)
+                target.total = base + target.tax
+                fields = ['lines', 'total', 'tax', 'tax_lines']
+                if target.status == Order.STATUS_READY:
+                    # There's something new to make.
+                    target.status = Order.STATUS_BREWING
+                    fields.append('status')
+                target.save(update_fields=fields)
                 state['cart'] = []
                 _order_save(request, key, state)
                 messages.success(
@@ -508,21 +507,18 @@ def staff_order_submit(request, p):
                     f'Order #{target.number} updated — extras added '
                     f'({len(lines)} new line{"s" if len(lines) != 1 else ""}).')
                 return redirect('staff_orders')
-            number = (Order.objects.aggregate(m=Max('number'))['m']
-                      or 1000) + 1
             mark_paid = (request.POST.get('mark_paid') == '1'
                          and p.role == StaffProfile.ROLE_CASHIER)
             name = (request.POST.get('name', '').strip()[:80]
                     or ('Counter' if p.role == StaffProfile.ROLE_CASHIER
                         else 'Guest'))
-            Order.objects.create(
-                number=number, branch=branch, table=table, customer=name,
-                lines=[{'id': l['id'], 'choice': l['choice'], 'qty': l['qty']}
-                       for l in lines],
+            number = customer.create_order(
+                branch=branch, table=table, customer=name,
+                lines=customer.snapshot(lines),
                 total=totals['total'], tax=totals['tax'],
                 tax_lines=totals['taxes'], paid=mark_paid,
                 actors={'0': {'by': p.user.get_full_name() or p.user.username,
-                              'at': timezone.now().isoformat()}})
+                              'at': timezone.now().isoformat()}}).number
             state['cart'] = []
             _order_save(request, key, state)
             where = f' · Table {table.label}' if table else ''
@@ -581,8 +577,10 @@ def staff_orders(request, p):
     if end:
         qs = qs.filter(created_at__lt=end)
     orders = sorted(qs, key=lambda o: o.created_at)
-    open_orders = [o for o in orders if o.status != Order.STATUS_DONE]
-    done_orders = [o for o in orders if o.status == Order.STATUS_DONE]
+    closed_orders = [o for o in orders if o.status in Order.CLOSED]
+    # Cancelled orders are listed, but never counted as money or items.
+    orders = [o for o in orders if o.status != Order.STATUS_CANCELLED]
+    open_orders = [o for o in orders if o.status not in Order.CLOSED]
     paid_orders = [o for o in orders if o.paid]
     earned = sum(o.total for o in paid_orders)
     items_sold = sum(l.get('qty') or 1 for o in orders for l in o.lines)
@@ -611,8 +609,9 @@ def staff_orders(request, p):
         for l in o.lines:
             qty = l.get('qty', 1)
             fresh = min(qty, l.get('fresh') or 0)
-            name = (items[l['id']].name if l.get('id') in items
-                    else 'Removed item')
+            name = l.get('name') or (items[l['id']].name
+                                     if l.get('id') in items
+                                     else 'Removed item')
             choice = ', '.join((l.get('choice') or {}).values())
             if qty - fresh:
                 lines.append({'qty': qty - fresh, 'name': name,
@@ -630,7 +629,7 @@ def staff_orders(request, p):
     ctx['done_orders'] = [{
         'order': o,
         'when': timezone.localtime(o.created_at).strftime('%d %b, %H:%M'),
-    } for o in sorted(done_orders, key=lambda o: o.created_at,
+    } for o in sorted(closed_orders, key=lambda o: o.created_at,
                      reverse=True)[:100]]
     ctx['order_range'] = rng
     ctx['order_range_label'] = {
@@ -648,16 +647,43 @@ def staff_order_advance(request, p, number):
     ctx = page_context(request, p, 'orders')
     scope_ids = [b.id for b in ctx['at_branches']]
     o = Order.objects.filter(number=number, branch_id__in=scope_ids).first()
-    if o is not None:
-        new_status = (Order.STATUS_DONE if o.status >= Order.STATUS_READY
-                      else o.status + 1)
+    # `from` is the stage the button was pressed on: a double tap or a stale
+    # screen must not skip a stage.
+    seen = request.POST.get('from')
+    if o is not None and o.status not in Order.CLOSED \
+            and seen in (None, str(o.status)):
+        new_status = o.status + 1
         actors = dict(o.actors or {})
         actors[str(new_status)] = {
             'by': p.user.get_full_name() or p.user.username,
             'at': timezone.now().isoformat()}
-        o.actors = actors
-        o.status = new_status
-        o.save(update_fields=['status', 'actors'])
+        Order.objects.filter(pk=o.pk, status=o.status).update(
+            status=new_status, actors=actors)
+    return _back(request, 'orders')
+
+
+@require_POST
+@staff_page
+def staff_order_cancel(request, p, number):
+    """Void an unpaid order that hasn't been handed over."""
+    if p.role == StaffProfile.ROLE_WAITER:
+        messages.error(request, 'Ask a cashier or manager to cancel an order.')
+        return _back(request, 'orders')
+    ctx = page_context(request, p, 'orders')
+    scope_ids = [b.id for b in ctx['at_branches']]
+    o = Order.objects.filter(number=number, branch_id__in=scope_ids).first()
+    if o is not None:
+        actors = dict(o.actors or {})
+        actors['cancelled'] = {'by': p.user.get_full_name() or p.user.username,
+                               'at': timezone.now().isoformat()}
+        changed = (Order.objects.filter(pk=o.pk, paid=False)
+                   .exclude(status__in=Order.CLOSED)
+                   .update(status=Order.STATUS_CANCELLED, actors=actors))
+        if changed:
+            messages.success(request, f'Order #{o.number} cancelled')
+        else:
+            messages.error(request, f'Order #{o.number} is paid or already '
+                                    'closed, so it can’t be cancelled.')
     return _back(request, 'orders')
 
 
@@ -676,14 +702,16 @@ def staff_order_receipt(request, p, number):
         item = items.get(l.get('id'))
         choice = l.get('choice') or {}
         qty = max(1, int(l.get('qty') or 1))
-        unit = customer.unit_price(item, choice) if item else 0
+        unit = l.get('unit', customer.unit_price(item, choice) if item else 0)
         lines.append({
-            'name': item.name if item else 'Removed item',
+            'name': l.get('name') or (item.name if item else 'Removed item'),
             'choice': customer.describe(choice),
             'qty': qty, 'unit': unit, 'total': unit * qty,
         })
     lines_total = sum(l['total'] for l in lines)
-    pay_url = request.build_absolute_uri(f'/pay/{o.number}/') if not o.paid else None
+    pay_url = (request.build_absolute_uri(
+        f'/pay/{o.number}/?k={customer.pay_key(o.number)}')
+        if not o.paid and o.status != Order.STATUS_CANCELLED else None)
     total_slsh = f'{customer.slsh_rounded(o.total, o.branch.usd_to_slsh):,.0f}'
     pay_merchants = []
     seen = set()
@@ -715,9 +743,7 @@ def staff_order_paid(request, p, number):
     ctx = page_context(request, p, 'orders')
     scope_ids = [b.id for b in ctx['at_branches']]
     o = Order.objects.filter(number=number, branch_id__in=scope_ids).first()
-    if o is not None and not o.paid:
-        o.paid = True
-        o.save(update_fields=['paid'])
+    if o is not None and customer.settle(o):
         messages.success(request, f'Order #{o.number} marked as paid')
     return _back(request, 'orders')
 
@@ -731,7 +757,9 @@ def staff_overview(request, p):
     ids = [b.id for b in branches]
     today = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
     week_ago = today - timedelta(days=6)
-    todays = Order.objects.filter(branch_id__in=ids, created_at__gte=today)
+    todays = Order.objects.filter(
+        branch_id__in=ids, created_at__gte=today
+    ).exclude(status=Order.STATUS_CANCELLED)
     paid_today = todays.filter(paid=True)
     sales = paid_today.aggregate(s=Sum('total'))['s'] or 0
     count = todays.count()
@@ -755,10 +783,12 @@ def staff_overview(request, p):
     by_branch = []
     if p.sees_all_branches and ctx['at'] == 'all':
         for b in Branch.objects.all():
-            own = Order.objects.filter(branch=b, created_at__gte=today)
+            own = Order.objects.filter(
+                branch=b, created_at__gte=today
+            ).exclude(status=Order.STATUS_CANCELLED)
             by_branch.append({
                 'name': b.name, 'orders': own.count(),
-                'open': own.exclude(status=Order.STATUS_DONE).count(),
+                'open': own.exclude(status__in=Order.CLOSED).count(),
                 'sales': own.filter(paid=True).aggregate(s=Sum('total'))['s'] or 0})
 
     daily_vals = [daily[k] for k in sorted(daily)]
@@ -767,7 +797,7 @@ def staff_overview(request, p):
         'sales_today': sales, 'orders_today': count,
         'avg_order': round(sales / paid_count) if paid_count else 0,
         'open_orders': Order.objects.filter(branch_id__in=ids)
-        .exclude(status=Order.STATUS_DONE).count(),
+        .exclude(status__in=Order.CLOSED).count(),
         'chart': [{
             'label': timezone.localtime(week_ago + timedelta(days=i)).strftime('%a'),
             'dollars': round(v / 100),
@@ -789,6 +819,15 @@ def staff_overview(request, p):
     } for f in fb_qs[:10]]
     ctx['feedback_avg'] = stats['avg']
     ctx['feedback_count'] = stats['n']
+    sf_qs = (SiteFeedback.objects
+             .filter(branch__in=branches)
+             .select_related('branch').order_by('-created_at'))
+    ctx['site_feedback'] = [{
+        'stars': ('★' * f.rating + '☆' * (5 - f.rating)) if f.rating else '',
+        'page': f.page, 'branch': f.branch.name if f.branch else '',
+        'text': f.text, 'when': f.created_at,
+    } for f in sf_qs[:10]]
+    ctx['site_feedback_count'] = sf_qs.count()
     return render(request, 'staff_overview.html', ctx)
 
 

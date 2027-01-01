@@ -76,7 +76,7 @@
   <tr><td>Subtotal</td><td class="r">{{ lines_total|money }}</td></tr>
   {% for t in order.tax_lines %}<tr><td>{{ t.name }} ({{ t.percent }}%)</td><td class="r">{{ t.amount|money }}</td></tr>
   {% empty %}{% if order.tax %}<tr><td>Tax</td><td class="r">{{ order.tax|money }}</td></tr>{% endif %}{% endfor %}
-  {% if discount %}<tr><td>Reward discount</td><td class="r">− {{ discount|money }}</td></tr>{% endif %}
+  {% if discount %}<tr><td>Discount</td><td class="r">− {{ discount|money }}</td></tr>{% endif %}
   <tr><td class="big">TOTAL</td><td class="r big">{{ order.total|money }}<br><span class="muted" style="font-size:11px;font-weight:normal">≈ {{ total_slsh }} SLSH</span></td></tr>
   {% if order.paid %}<tr><td class="big" colspan="2" style="text-align:center;border-top:2px solid #000;padding-top:3px">PAID</td></tr>{% endif %}
 </table>

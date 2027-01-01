@@ -10,7 +10,8 @@
     </div>
   </div>
 
-  <div class="tsteps mt-5" style="--p:{{ r.fill }}%">
+  {% if r.cancelled %}<p class="mt-4 rounded-xl border border-line px-4 py-3 text-sm font-semibold text-red-600">Cancelled. Ask our staff if this is a surprise.</p>{% endif %}
+  <div{% if r.cancelled %} hidden{% endif %} class="tsteps mt-5" style="--p:{{ r.fill }}%">
     <span class="tfill" aria-hidden="true"></span>
     <ol>
       {% for s in r.steps %}
@@ -30,6 +31,7 @@
     </ol>
   </div>
 
+  {% if r.pay_url %}<a href="{{ r.pay_url }}" class="btn-gold mt-4 w-full">Pay now</a>{% endif %}
   <details class="mt-3">
     <summary class="cursor-pointer text-sm font-semibold text-muted">Items ({{ r.items|length }})</summary>
     <ul class="mt-2 space-y-1 text-sm">

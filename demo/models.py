@@ -95,7 +95,7 @@ class MenuCategory(models.Model):
 
 class BranchTax(models.Model):
     """A named percentage tax applied to orders at a branch (VAT, levy…).
-    Each tax is calculated on the post-discount subtotal; a branch can
+    Each tax is calculated on the order subtotal; a branch can
     have any number of them."""
     branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name='taxes')
     name = models.CharField(max_length=40)
@@ -400,6 +400,8 @@ class Order(models.Model):
     STATUS_BREWING = 1
     STATUS_READY = 2
     STATUS_DONE = 3
+    STATUS_CANCELLED = 4
+    CLOSED = (STATUS_DONE, STATUS_CANCELLED)   # nothing left to prepare
 
     number = models.PositiveIntegerField(unique=True)
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='orders')
@@ -408,7 +410,7 @@ class Order(models.Model):
     customer = models.CharField(max_length=80, blank=True)
     customer_token = models.CharField(max_length=64, blank=True, db_index=True)
     status = models.PositiveSmallIntegerField(default=0)
-    lines = models.JSONField(default=list)   # [{id, choice, qty}]
+    lines = models.JSONField(default=list)   # [{id, choice, qty, unit, name}]
     total = models.PositiveIntegerField(default=0)
     tax = models.PositiveIntegerField(default=0)      # total tax portion of total, cents
     tax_lines = models.JSONField(default=list)        # [{name, percent, amount}]
@@ -464,11 +466,24 @@ class OrderFeedback(models.Model):
         return f'Order #{self.order.number} · {self.rating}/5'
 
 
+class SiteFeedback(models.Model):
+    """General feedback left from any customer page (not tied to an order)."""
+    rating = models.PositiveSmallIntegerField(null=True, blank=True)  # 1-5
+    text = models.CharField(max_length=500)
+    page = models.CharField(max_length=200, blank=True)
+    branch = models.ForeignKey(Branch, on_delete=models.SET_NULL, null=True,
+                               blank=True, related_name='site_feedback')
+    customer_token = models.CharField(max_length=64, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'Site feedback {self.pk} · {self.created_at:%Y-%m-%d}'
+
+
 class CustomerState(models.Model):
-    """Guest customer identity + loyalty data, keyed by a session token."""
+    """Guest customer identity + saved choices, keyed by a session token."""
     token = models.CharField(max_length=64, unique=True)
     profile = models.JSONField(default=dict)    # {name, email, milk}
-    points = models.PositiveIntegerField(default=0)
     favorites = models.JSONField(default=list)  # menu item slugs
     created_at = models.DateTimeField(auto_now_add=True)
 
