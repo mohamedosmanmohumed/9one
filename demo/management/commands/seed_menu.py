@@ -1,7 +1,13 @@
 """Seed the complete 9ONE CAFÉ menu: python manage.py seed_menu"""
 from django.core.management.base import BaseCommand
 
-from demo.models import MenuItem, MenuItemSize
+from demo.models import MenuCategory, MenuItem, MenuItemSize
+
+
+DRINK_CATEGORIES = {
+    'Fresh Juice', 'Hibiscus', 'Hot Coffee', 'Hot Tea', 'Iced Coffee',
+    'Iced Tea', 'Mojitos', 'Signature Refreshers', 'Tea & Cold Drinks',
+}
 
 
 # High-quality food photography from Pexels (real photos, no watermarks)
@@ -387,6 +393,7 @@ class Command(BaseCommand):
                     'image': '',
                     'is_featured': featured,
                     'is_available': True,
+                    'kind': ('drink' if category in DRINK_CATEGORIES else 'food'),
                     'art': self._art(slug, category, ART),
                 }
             )
@@ -408,7 +415,9 @@ class Command(BaseCommand):
             slug__regex=r'-(small|medium|large)$', category='Pizza'
         ).update(is_available=False)
 
-        categories = MenuItem.objects.values_list('category', flat=True).distinct()
+        categories = list(MenuItem.objects.values_list('category', flat=True).distinct())
+        for cat in categories:
+            MenuCategory.objects.get_or_create(name=cat)
         total = MenuItem.objects.count()
         featured = MenuItem.objects.filter(is_featured=True).count()
 

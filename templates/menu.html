@@ -36,22 +36,29 @@
     <p class="mt-3 rounded-xl border border-gold/40 bg-gold/10 px-4 py-2 text-sm font-semibold">You're browsing the menu — scan the QR code on your table to place an order.</p>
     {% endif %}
     <label class="mt-4 block max-w-md"><span class="sr-only">Search the menu</span>
-      <input id="search" type="search" class="field" placeholder="Search drinks and pastries" autocomplete="off">
+      <input id="search" type="search" class="field" placeholder="Search the menu" autocomplete="off">
     </label>
   </div>
   <div class="glass sticky top-16 z-20 border-y lg:top-18">
-    <div class="wrap"><div id="filters" class="no-bar flex gap-2 overflow-x-auto py-2" role="group" aria-label="Categories">
-      {% for cat in categories %}
-      <button class="pill shrink-0 px-4 text-sm" data-cat="{{ cat }}" aria-pressed="{{ forloop.first }}">{{ cat }}</button>
-      {% endfor %}
-    </div></div>
+    <div class="wrap space-y-2 py-2">
+      <div id="kind-filters" class="no-bar flex gap-2 overflow-x-auto" role="group" aria-label="Food or drinks">
+        <button class="pill shrink-0 px-4 text-sm" data-kind="all" aria-pressed="true">All</button>
+        <button class="pill shrink-0 px-4 text-sm" data-kind="food" aria-pressed="false">Food</button>
+        <button class="pill shrink-0 px-4 text-sm" data-kind="drink" aria-pressed="false">Drinks</button>
+      </div>
+      <div id="filters" class="no-bar flex gap-2 overflow-x-auto" role="group" aria-label="Categories">
+        {% for cat in categories %}
+        <button class="pill shrink-0 px-4 text-sm" data-cat="{{ cat }}" aria-pressed="{{ forloop.first }}">{{ cat }}</button>
+        {% endfor %}
+      </div>
+    </div>
   </div>
   <div class="wrap py-8">
     <p id="count" class="sr-only" role="status"></p>
     <div id="grid" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
       {% for c in cards %}
       {% with item=c.item %}
-      <article class="card group flex min-w-0 flex-col overflow-hidden" data-card data-base="{{ item.price }}" data-cat="{{ item.category }}" data-name="{{ item.name|lower }} {{ item.description|lower }}">
+      <article class="card group flex min-w-0 flex-col overflow-hidden" data-card data-base="{{ item.price }}" data-cat="{{ item.category }}" data-kind="{{ item.kind }}" data-name="{{ item.name|lower }} {{ item.description|lower }}">
         <div class="relative aspect-3/2 overflow-hidden">
           <div class="h-full transition-transform duration-500 group-hover:scale-105">{% menu_art item %}</div>
           <button class="icon-btn absolute top-2 right-2 bg-surface/90 {% if c.fav %}text-accent{% else %}text-muted{% endif %}" data-fav="{{ item.slug }}" aria-pressed="{{ c.fav }}" aria-label="Favorite {{ item.name }}">

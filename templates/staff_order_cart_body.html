@@ -81,9 +81,17 @@
 <form method="post" action="{% url 'staff_order_submit' %}" class="mt-4 space-y-2">
   {% csrf_token %}
   <label class="block text-sm font-semibold">Customer name <span class="font-normal text-muted">(optional)</span>
-    <input type="text" name="name" maxlength="80" class="field mt-1" placeholder="{% if table %}Table {{ table.label }}{% else %}Guest{% endif %}">
+    <input type="text" name="name" maxlength="80" class="field mt-1" placeholder="{% if counter_sale %}Counter{% elif table %}Table {{ table.label }}{% else %}Guest{% endif %}">
   </label>
+  {% if counter_sale %}
+  <div class="grid grid-cols-2 gap-2">
+    <button class="btn-green w-full" name="mark_paid" value="1" {% if not can_order or not lines %}disabled{% endif %}>Send &amp; collect</button>
+    <button class="btn-line w-full" {% if not can_order or not lines %}disabled{% endif %}>Send to kitchen</button>
+  </div>
+  <p class="text-xs text-muted">No table needed. “Send &amp; collect” marks the order paid when the customer pays.</p>
+  {% else %}
   <button class="btn-green w-full" {% if not can_order or not lines %}disabled{% endif %}>{% if append_order %}Add to order #{{ append_order.number }}{% else %}Send to kitchen{% endif %}</button>
-  {% if not order_branch %}<p class="text-xs text-muted">Select a table first.</p>
+  {% endif %}
+  {% if not order_branch %}<p class="text-xs text-muted">{% if counter_sale %}No branch assigned.{% else %}Select a table first.{% endif %}</p>
   {% elif branch_paused %}<p class="text-xs text-red-600">This branch is paused.</p>{% endif %}
 </form>

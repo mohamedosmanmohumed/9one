@@ -2,9 +2,14 @@
 {% load menu_extras %}
 
 {% block title %}Take order | 9ONE CAFÉ Staff{% endblock %}
-{% block page_title %}Take order{% endblock %}
+{% block page_title %}{% if counter_sale %}Counter sale{% else %}Take order{% endif %}{% endblock %}
 
 {% block staff_content %}
+{% if counter_sale %}
+<div class="card mb-4 p-4">
+  <p class="text-sm font-semibold">Counter sale — the customer is not at a table. Add items below, then send the order to the kitchen or collect payment.</p>
+</div>
+{% else %}
 <div class="card mb-4 p-4">
   <form method="get" action="{% url 'staff_order' %}" class="flex flex-wrap items-end gap-3">
     <input type="hidden" name="at" value="{{ at }}">
@@ -31,12 +36,13 @@
     {% endif %}
   </p>
 </div>
+{% endif %}
 
 {% if branch_paused %}
 <p class="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-600" role="alert">
   {{ order_branch.name }} is not taking orders right now — ordering is disabled.
 </p>
-{% elif customer_ordering_off %}
+{% elif customer_ordering_off and not counter_sale %}
 <p class="mb-4 rounded-xl border border-gold/40 bg-gold/10 px-4 py-3 text-sm font-semibold">
   Customers can't self-order at {{ order_branch.name }} — staff orders like this one are how orders are taken.
 </p>
@@ -107,6 +113,7 @@
     {% empty %}
     <p class="card p-6 text-sm text-muted">
       {% if order_branch %}The menu is being prepared — check back soon.
+      {% elif counter_sale %}No branch is assigned to this cashier account.
       {% else %}Select a table above to see the menu and start the order.{% endif %}
     </p>
     {% endfor %}

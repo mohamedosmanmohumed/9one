@@ -1,7 +1,7 @@
 {% load menu_extras %}
 {# Cart renders twice: a sticky sidebar on desktop and a fixed bottom #}
 {# bar + expandable panel on mobile. Both share staff_order_cart_body. #}
-<aside id="order-cart-desktop" class="card hidden h-fit p-4 lg:sticky lg:top-24 lg:block">
+<aside id="order-cart-desktop" class="card hidden h-fit p-4 lg:block">
   {% include 'staff_order_cart_body.html' %}
 </aside>
 <details id="order-cart-mobile" class="lg:hidden">

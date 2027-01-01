@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from . import customer
-from .models import MenuItem, Order, OrderFeedback
+from .models import MenuCategory, MenuItem, Order, OrderFeedback
 
 TRACK_STEPS = ['Order received', 'Being prepared', 'Ready', 'Enjoy!']
 
@@ -102,7 +102,11 @@ def _cards(request):
             'sold_out': item.slug in sold_out,
             'fav': item.slug in favs,
         })
-    categories = ['All'] + sorted({c['item'].category for c in cards})
+    present = {c['item'].category for c in cards}
+    ordered = [mc.name for mc in MenuCategory.objects.all()
+               if mc.name in present]
+    extra = sorted(present - set(ordered))
+    categories = ['All'] + ordered + extra
     return {'branch': branch, 'cards': cards, 'categories': categories,
             'open_status': customer.open_status(branch),
             'table': customer.current_table(request)}

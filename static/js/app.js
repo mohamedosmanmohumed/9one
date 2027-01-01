@@ -176,11 +176,26 @@ async function toggleFav(btn) {
 
 /* ---------- Menu filter ---------- */
 let activeCat = 'All';
+let activeKind = 'all';
+const kindMatches = (card) => activeKind === 'all' || card.dataset.kind === activeKind;
+function syncCategoryFilters() {
+  const cats = new Set(['All']);
+  $$('#grid [data-card]').forEach((card) => {
+    if (kindMatches(card)) cats.add(card.dataset.cat);
+  });
+  $$('[data-cat]').forEach((btn) => {
+    const show = btn.dataset.cat === 'All' || cats.has(btn.dataset.cat);
+    btn.hidden = !show;
+    if (!show && btn.dataset.cat === activeCat) activeCat = 'All';
+    btn.setAttribute('aria-pressed', btn.dataset.cat === activeCat ? 'true' : 'false');
+  });
+}
 function filterMenu() {
   const q = ($('#search')?.value || '').trim().toLowerCase();
   let shown = 0;
   $$('#grid [data-card]').forEach((card) => {
-    const ok = (activeCat === 'All' || card.dataset.cat === activeCat)
+    const ok = kindMatches(card)
+      && (activeCat === 'All' || card.dataset.cat === activeCat)
       && (!q || card.dataset.name.includes(q));
     card.hidden = !ok;
     if (ok) shown++;
@@ -193,7 +208,7 @@ function filterMenu() {
 
 /* ---------- Events ---------- */
 document.addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-action], [data-theme-choice], [data-fav], [data-quick], [data-add], [data-pick], [data-cart], [data-cat]');
+  const el = e.target.closest('[data-action], [data-theme-choice], [data-fav], [data-quick], [data-add], [data-pick], [data-cart], [data-cat], [data-kind]');
   if (!el) return;
 
   if (el.dataset.themeChoice) return setTheme(el.dataset.themeChoice, el);
@@ -203,7 +218,12 @@ document.addEventListener('click', async (e) => {
   if (action === 'toggle-theme') return setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', el);
   if (action === 'open-cart') { const d = $('#cart'); if (d && !d.open) d.showModal(); return; }
   if (action === 'close') { $$('dialog[open]').forEach((d) => d.close()); return; }
-  if (action === 'reset-search') { const s = $('#search'); if (s) s.value = ''; activeCat = 'All'; $$('[data-cat]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.cat === 'All')); filterMenu(); return; }
+  if (action === 'reset-search') {
+    const s = $('#search'); if (s) s.value = '';
+    activeCat = 'All'; activeKind = 'all';
+    $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.kind === 'all' ? 'true' : 'false'));
+    syncCategoryFilters(); filterMenu(); return;
+  }
   if (action === 'checkout') {
     const btn = el;
     btn.disabled = true;
@@ -215,6 +235,14 @@ document.addEventListener('click', async (e) => {
       btn.disabled = false;
       refreshCart();
     }
+    return;
+  }
+
+  if (el.dataset.kind !== undefined && el.closest('#kind-filters')) {
+    activeKind = el.dataset.kind;
+    $$('[data-kind]', el.parentElement).forEach((b) => b.setAttribute('aria-pressed', b === el ? 'true' : 'false'));
+    syncCategoryFilters();
+    filterMenu();
     return;
   }
 

@@ -1,7 +1,9 @@
 from django.contrib import admin
 
-from .models import (Branch, BranchTable, BranchTax, MenuItem, MenuItemSize,
-                     Order, OrderFeedback, PaymentMethod, Stock)
+from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
+                     MenuCategory, MenuItem, MenuItemIngredient, MenuItemSize,
+                     Order, OrderFeedback, PaymentMethod, Stock, StockItem,
+                     StockLevel, StockTransaction, Supplier)
 
 
 class MenuItemSizeInline(admin.TabularInline):
@@ -12,9 +14,9 @@ class MenuItemSizeInline(admin.TabularInline):
 
 @admin.register(MenuItem)
 class MenuItemAdmin(admin.ModelAdmin):
-    list_display = ('name', 'category', 'price', 'opt', 'has_sizes',
+    list_display = ('name', 'category', 'kind', 'price', 'opt', 'has_sizes',
                     'is_available', 'is_featured')
-    list_filter = ('category', 'is_available', 'is_featured')
+    list_filter = ('category', 'kind', 'is_available', 'is_featured')
     search_fields = ('name', 'slug')
     inlines = [MenuItemSizeInline]
 
@@ -35,6 +37,14 @@ class BranchAdmin(admin.ModelAdmin):
 
 admin.site.register(BranchTable)
 admin.site.register(Stock)
+admin.site.register(Supplier)
+admin.site.register(StockItem)
+admin.site.register(StockLevel)
+admin.site.register(StockTransaction)
+admin.site.register(MenuItemIngredient)
+admin.site.register(Asset)
+admin.site.register(AssetEvent)
 admin.site.register(Order)
 admin.site.register(OrderFeedback)
 admin.site.register(PaymentMethod)
+admin.site.register(MenuCategory)

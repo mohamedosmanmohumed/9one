@@ -9,8 +9,13 @@
   {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
   <label class="text-sm font-semibold sm:col-span-2">Name<input name="name" required maxlength="80" value="{{ item.name }}" class="field mt-1"></label>
   <label class="text-sm font-semibold">Category
-    <input name="cat" list="cats" maxlength="40" value="{{ item.category }}" class="field mt-1">
-    <datalist id="cats">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist></label>
+    <select name="cat" class="field mt-1" required>
+      {% for c in categories %}<option value="{{ c }}" {% if c == item.category %}selected{% endif %}>{{ c }}</option>{% endfor %}
+    </select></label>
+  <label class="text-sm font-semibold">Type
+    <select name="kind" class="field mt-1">
+      {% for value, label in kind_choices %}<option value="{{ value }}" {% if value == item.kind %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
   <label class="text-sm font-semibold">Price (USD)
     <input name="price" type="number" min="0.5" max="999" step="0.5" value="{{ item.price|usd }}" class="field mt-1"></label>
   <label class="text-sm font-semibold sm:col-span-2">Description

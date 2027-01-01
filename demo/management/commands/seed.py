@@ -5,7 +5,11 @@ from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from demo.models import Branch, BranchTable, MenuItem, Order, StaffProfile
+from demo.models import (Branch, BranchTable, MenuCategory, MenuItem, Order,
+                         StaffProfile)
+
+DRINK_CATEGORIES = {'Hot Coffee', 'Iced Coffee', 'Espresso',
+                    'Tea & Cold Drinks'}
 
 MENU = [
     ('latte', '9ONE Signature Latte', 'Hot Coffee', 21, 'milk', 'cup', '#B9854F', 'Double shot, silky milk and a touch of date syrup.'),
@@ -59,7 +63,10 @@ class Command(BaseCommand):
         for slug, name, cat, price, opt, art, color, desc in MENU:
             MenuItem.objects.get_or_create(slug=slug, defaults={
                 'name': name, 'category': cat, 'price': price, 'opt': opt,
+                'kind': 'drink' if cat in DRINK_CATEGORIES else 'food',
                 'art': art, 'color': color, 'description': desc})
+        for cat in MenuItem.objects.values_list('category', flat=True).distinct():
+            MenuCategory.objects.get_or_create(name=cat)
 
         make_user('owner', '9one-owner', 'Noura Al-Otaibi', StaffProfile.ROLE_ADMIN, None)
         make_user('maya', '9one-maya', 'Maya Haddad', StaffProfile.ROLE_MANAGER, b1)

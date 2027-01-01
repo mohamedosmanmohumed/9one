@@ -20,21 +20,25 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
 from . import customer
-from .models import (Branch, BranchTable, BranchTax, Expense, MenuItem, Order,
-                     OrderFeedback, PaymentMethod, StaffProfile, Stock)
+from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
+                     Expense, MenuCategory, MenuItem, MenuItemIngredient,
+                     Order, OrderFeedback, PaymentMethod, StaffProfile,
+                     Stock, StockItem, StockLevel, StockTransaction, Supplier)
 
 PAGES = {
     StaffProfile.ROLE_ADMIN: [('overview', 'Overview'),
                               ('order', 'Take order'),
                               ('orders', 'Orders'), ('menu', 'Menu'),
+                              ('inventory', 'Inventory'), ('assets', 'Assets'),
                               ('team', 'Team'), ('branches', 'Branches'),
                               ('expenses', 'Expenses'), ('income', 'Income')],
     StaffProfile.ROLE_MANAGER: [('overview', 'Overview'),
                                 ('order', 'Take order'),
                                 ('orders', 'Orders'), ('menu', 'Menu'),
+                                ('inventory', 'Inventory'), ('assets', 'Assets'),
                                 ('team', 'Team'), ('branches', 'My branch'),
                                 ('expenses', 'Expenses'), ('income', 'Income')],
-    StaffProfile.ROLE_CASHIER: [('order', 'Take order'), ('orders', 'Orders'),
+    StaffProfile.ROLE_CASHIER: [('order', 'Counter sale'), ('orders', 'Orders'),
                                 ('menu', 'Menu')],
     StaffProfile.ROLE_WAITER: [('order', 'Take order'), ('orders', 'Orders')],
 }
@@ -86,6 +90,9 @@ def page_context(request, p, page):
         },
         'pages': pages, 'page': page, 'at': at,
         'at_branches': scope, 'all_branches': all_branches,
+        'nav_style': ('sidebar' if p.role in (StaffProfile.ROLE_ADMIN,
+                                              StaffProfile.ROLE_MANAGER)
+                      else 'compact'),
         'hours': list(range(24)),
     }
 
@@ -109,6 +116,8 @@ def staff_index(request):
     p = staff_profile(request)
     if p and p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
         return redirect('staff_overview')
+    if p and p.role == StaffProfile.ROLE_CASHIER:
+        return redirect('staff_order')
     return redirect('staff_orders')
 
 
@@ -126,7 +135,9 @@ def staff_login(request):
             return redirect('staff_overview'
                             if p.role in (StaffProfile.ROLE_ADMIN,
                                           StaffProfile.ROLE_MANAGER)
-                            else 'staff_orders')
+                            else ('staff_order'
+                                  if p.role == StaffProfile.ROLE_CASHIER
+                                  else 'staff_orders'))
         error = 'Invalid username or password'
     return render(request, 'staff_login.html', {'error': error})
 
@@ -173,12 +184,39 @@ def _order_context(request, p):
             pk=state['table'], branch__in=scope).first()
         if table is None:
             state['table'] = None
+    if p.role == StaffProfile.ROLE_CASHIER:
+        # Cashiers serve walk-up customers: never attach the draft to a table.
+        if state.get('table') or state.get('append'):
+            state['table'] = None
+            state['append'] = None
+            _order_save(request, key, state)
+        table = None
     branch = table.branch if table else (scope[0] if len(scope) == 1 else None)
     return ctx, key, state, table, branch, scope
 
 
 def _money(cents):
     return f'${cents / 100:,.2f}'
+
+
+def _decimal(value, default=Decimal('0')):
+    try:
+        return Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, AttributeError):
+        return default
+
+
+def _qty(value):
+    """Display-friendly quantity: int when whole, else the Decimal."""
+    d = _decimal(value)
+    return int(d) if d == d.to_integral_value() else d
+
+
+def _usd_to_cents(value):
+    try:
+        return int(round(float(value) * 100))
+    except (TypeError, ValueError):
+        return None
 
 
 def _is_ajax(request):
@@ -228,6 +266,7 @@ def _order_cart_ctx(request, p):
         'customer_ordering_off': (branch is not None
                                   and not branch.customer_ordering),
         'append_order': append_order, 'open_orders': open_orders,
+        'counter_sale': p.role == StaffProfile.ROLE_CASHIER,
         'append_lines': (customer.cart_lines(request, branch,
                                              entries=append_order.lines)
                          if append_order else []),
@@ -261,7 +300,7 @@ def staff_order(request, p):
     ctx, key, state, table, branch, scope = _order_context(request, p)
 
     # Table picker submits here as ?table=<id> ('' clears the selection).
-    if 'table' in request.GET:
+    if p.role != StaffProfile.ROLE_CASHIER and 'table' in request.GET:
         raw = request.GET['table']
         if raw == '':
             state['table'] = None
@@ -279,7 +318,7 @@ def staff_order(request, p):
 
     # ?add=<order id> attaches the cart to that table's open order (one
     # receipt); ?add=0 detaches it so the next submit starts a new order.
-    if 'add' in request.GET:
+    if p.role != StaffProfile.ROLE_CASHIER and 'add' in request.GET:
         raw = request.GET['add']
         oid = None
         if raw not in ('', '0') and state.get('table'):
@@ -414,7 +453,9 @@ def staff_order_submit(request, p):
     _, key, state, table, branch, _ = _order_context(request, p)
     cart = state.get('cart') or []
     if branch is None:
-        messages.error(request, 'Choose a table first.')
+        messages.error(request, ('No branch assigned to this cashier.'
+                                 if p.role == StaffProfile.ROLE_CASHIER
+                                 else 'Choose a table first.'))
     elif branch.paused:
         messages.error(request, f'{branch.name} is not taking orders right now.')
     elif not cart:
@@ -469,21 +510,28 @@ def staff_order_submit(request, p):
                 return redirect('staff_orders')
             number = (Order.objects.aggregate(m=Max('number'))['m']
                       or 1000) + 1
-            name = request.POST.get('name', '').strip()[:80] or 'Guest'
+            mark_paid = (request.POST.get('mark_paid') == '1'
+                         and p.role == StaffProfile.ROLE_CASHIER)
+            name = (request.POST.get('name', '').strip()[:80]
+                    or ('Counter' if p.role == StaffProfile.ROLE_CASHIER
+                        else 'Guest'))
             Order.objects.create(
                 number=number, branch=branch, table=table, customer=name,
                 lines=[{'id': l['id'], 'choice': l['choice'], 'qty': l['qty']}
                        for l in lines],
                 total=totals['total'], tax=totals['tax'],
-                tax_lines=totals['taxes'],
+                tax_lines=totals['taxes'], paid=mark_paid,
                 actors={'0': {'by': p.user.get_full_name() or p.user.username,
                               'at': timezone.now().isoformat()}})
             state['cart'] = []
             _order_save(request, key, state)
             where = f' · Table {table.label}' if table else ''
+            paid_note = ' and marked paid' if mark_paid else ''
             messages.success(request,
-                             f'Order #{number} sent to the kitchen{where}.')
-            return redirect('staff_orders')
+                             f'Order #{number} sent to the kitchen{where}{paid_note}.')
+            return redirect('staff_order'
+                            if p.role == StaffProfile.ROLE_CASHIER
+                            else 'staff_orders')
     return redirect('staff_order')
 
 
@@ -919,6 +967,60 @@ def _can_manage_menu(p):
 
 
 @staff_page
+def staff_menu_categories(request, p):
+    """Admins/managers register, rename and delete menu categories."""
+    if not _can_manage_menu(p):
+        messages.error(request, 'Admins and managers only')
+        return _back(request, 'menu')
+    ctx = page_context(request, p, 'menu')
+    if request.method == 'POST':
+        action = request.POST.get('action', 'add')
+        if action == 'add':
+            name = request.POST.get('name', '').strip()[:40]
+            if name:
+                _, created = MenuCategory.objects.get_or_create(name=name)
+                messages.success(request, f'Category “{name}” '
+                                 + ('added' if created else 'already exists'))
+            else:
+                messages.error(request, 'Category name is required')
+        else:
+            category = get_object_or_404(
+                MenuCategory, pk=request.POST.get('category_id'))
+            if action == 'rename':
+                name = request.POST.get('name', '').strip()[:40]
+                if not name:
+                    messages.error(request, 'Category name is required')
+                elif MenuCategory.objects.filter(name=name).exclude(
+                        pk=category.pk).exists():
+                    messages.error(request, f'Category “{name}” already exists')
+                else:
+                    old = category.name
+                    category.name = name
+                    category.save(update_fields=['name'])
+                    MenuItem.objects.filter(category=old).update(category=name)
+                    messages.success(request, f'Category renamed to “{name}”')
+            elif action == 'delete':
+                used = MenuItem.objects.filter(category=category.name).count()
+                if used:
+                    messages.error(request,
+                                   f'Cannot delete “{category.name}” — it is '
+                                   f'used by {used} menu item{"s" if used != 1 else ""}. '
+                                   'Move those items first.')
+                else:
+                    name = category.name
+                    category.delete()
+                    messages.success(request, f'Category “{name}” deleted')
+        return redirect('staff_menu_categories')
+    categories = list(MenuCategory.objects.all())
+    counts = {row['category']: row['n'] for row in
+              MenuItem.objects.values('category').annotate(n=Count('id'))}
+    for category in categories:
+        category.used = counts.get(category.name, 0)
+    ctx['categories'] = categories
+    return render(request, 'staff_menu_categories.html', ctx)
+
+
+@staff_page
 def staff_menu(request, p):
     ctx = page_context(request, p, 'menu')
     if request.GET.get('menu_at'):
@@ -942,6 +1044,20 @@ def staff_menu(request, p):
         'stock_branches': ctx['all_branches'] if p.sees_all_branches else [],
         'menu_at': str(stock_branch.id) if stock_branch else '',
     })
+    low_stock = []
+    if stock_branch is not None:
+        levels = {l.item_id: l.quantity for l in
+                  StockLevel.objects.filter(branch=stock_branch,
+                                            item__active=True,
+                                            item__low_stock__gt=0)}
+        for it in StockItem.objects.filter(active=True,
+                                           low_stock__gt=0):
+            on_hand = _decimal(levels.get(it.id, Decimal('0')))
+            if on_hand <= it.low_stock:
+                low_stock.append({'name': it.name, 'qty': _qty(on_hand),
+                                  'unit': it.unit,
+                                  'threshold': _qty(it.low_stock)})
+    ctx['low_stock'] = low_stock
     return render(request, 'staff_menu.html', ctx)
 
 
@@ -991,8 +1107,9 @@ def staff_item_new(request, p):
         return _back(request, 'menu')
     if request.method == 'GET':
         ctx = page_context(request, p, 'menu')
-        ctx['categories'] = sorted(MenuItem.objects.values_list(
-            'category', flat=True).distinct())
+        ctx['categories'] = list(MenuCategory.objects.values_list(
+            'name', flat=True))
+        ctx['kind_choices'] = MenuItem.KIND_CHOICES
         return render(request, 'staff_item_form.html', ctx)
     name = request.POST.get('name', '').strip()
     if name:
@@ -1005,9 +1122,17 @@ def staff_item_new(request, p):
             price = max(50, min(99999, int(round(float(request.POST.get('price', 0)) * 100))))
         except (TypeError, ValueError):
             price = 1500
-        cat = request.POST.get('cat') or 'Tea & Cold Drinks'
+        cat = request.POST.get('cat', '').strip()[:40]
+        category = MenuCategory.objects.filter(name=cat).first()
+        if category is None:
+            messages.error(request, 'Choose a registered category')
+            return redirect('staff_item_new')
+        kind = request.POST.get('kind')
+        if kind not in dict(MenuItem.KIND_CHOICES):
+            kind = MenuItem.KIND_FOOD
         MenuItem.objects.create(
-            slug=slug, name=name[:80], category=cat[:40], price=price,
+            slug=slug, name=name[:80], category=category.name, kind=kind,
+            price=price,
             description=request.POST.get('desc', '').strip()[:250],
             image=request.POST.get('image', '').strip()[:500],
             thumbnail=request.FILES.get('thumbnail') or None,
@@ -1027,8 +1152,11 @@ def staff_item_edit(request, p, slug):
     if request.method == 'GET':
         ctx = page_context(request, p, 'menu')
         ctx['item'] = item
-        ctx['categories'] = sorted(MenuItem.objects.values_list(
-            'category', flat=True).distinct())
+        categories = list(MenuCategory.objects.values_list('name', flat=True))
+        if item.category not in categories:
+            categories.append(item.category)
+        ctx['categories'] = sorted(categories)
+        ctx['kind_choices'] = MenuItem.KIND_CHOICES
         return render(request, 'staff_item_edit.html', ctx)
     name = request.POST.get('name', '').strip()
     if not name:
@@ -1040,7 +1168,12 @@ def staff_item_edit(request, p, slug):
     except (TypeError, ValueError):
         price = item.price
     item.name = name[:80]
-    item.category = (request.POST.get('cat') or item.category)[:40]
+    cat = request.POST.get('cat', '').strip()[:40]
+    if MenuCategory.objects.filter(name=cat).exists():
+        item.category = cat
+    kind = request.POST.get('kind')
+    if kind in dict(MenuItem.KIND_CHOICES):
+        item.kind = kind
     item.price = price
     item.description = request.POST.get('desc', '').strip()[:250]
     item.image = request.POST.get('image', '').strip()[:500]
@@ -1068,6 +1201,335 @@ def staff_item_delete(request, p, slug):
                      + ('hidden from the menu' if not item.is_available
                         else 'restored to the menu'))
     return _back(request, 'menu')
+
+
+# ---------- Inventory & assets ----------
+
+def _can_manage_ops(p):
+    return p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER)
+
+
+def _ops_branch(request, p, ctx, session_key='staff_ops_at'):
+    """Concrete branch used for stock quantities on ops pages."""
+    if not p.sees_all_branches:
+        return p.branch
+    if ctx['at'] != 'all':
+        return next((b for b in ctx['at_branches']
+                     if str(b.id) == str(ctx['at'])), None)
+    branches = list(ctx['all_branches'])
+    bid = request.session.get(session_key)
+    return next((b for b in branches if str(b.id) == str(bid)), None) \
+        or (branches[0] if branches else None)
+
+
+def _ops_context(request, p, ctx, page):
+    if request.GET.get('ops_at'):
+        request.session['staff_ops_at'] = request.GET.get('ops_at')
+    ops_branch = _ops_branch(request, p, ctx)
+    ctx.update({
+        'ops_branch': ops_branch,
+        'ops_at': str(ops_branch.id) if ops_branch else '',
+        'ops_branches': (ctx['all_branches']
+                         if p.sees_all_branches and ctx['at'] == 'all' else []),
+    })
+    return ctx
+
+
+def _date_or_none(value):
+    try:
+        return datetime.date.fromisoformat(value or '')
+    except ValueError:
+        return None
+
+
+@staff_page
+def staff_inventory(request, p):
+    """Stock items, quantities, movements, recipes and suppliers."""
+    if p.role == StaffProfile.ROLE_WAITER:
+        return redirect('staff_orders')
+    if not _can_manage_ops(p):
+        messages.error(request, 'Admins and managers only')
+        return redirect('staff_menu')
+    ctx = page_context(request, p, 'inventory')
+    ctx = _ops_context(request, p, ctx, 'inventory')
+    ops_branch = ctx['ops_branch']
+
+    if request.method == 'POST':
+        action = request.POST.get('action', '')
+        if action == 'add_supplier':
+            name = request.POST.get('name', '').strip()[:80]
+            if name:
+                _, created = Supplier.objects.get_or_create(name=name)
+                messages.success(request, f'Supplier “{name}” '
+                                 + ('added' if created else 'already exists'))
+            else:
+                messages.error(request, 'Supplier name is required')
+        elif action == 'add_item':
+            name = request.POST.get('name', '').strip()[:80]
+            category = request.POST.get('category')
+            if category not in dict(StockItem.CATEGORY_CHOICES):
+                category = StockItem.CATEGORY_OTHER
+            unit = request.POST.get('unit', '').strip()[:20] or 'pcs'
+            low = max(Decimal('0'), _decimal(request.POST.get('low_stock', '0')))
+            cost = _usd_to_cents(request.POST.get('unit_cost', ''))
+            if name:
+                StockItem.objects.create(
+                    name=name, category=category, unit=unit,
+                    unit_cost=cost, low_stock=low)
+                messages.success(request, f'Stock item “{name}” added')
+            else:
+                messages.error(request, 'Stock item name is required')
+        elif action == 'edit_item':
+            item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
+            name = request.POST.get('name', '').strip()[:80]
+            if not name:
+                messages.error(request, 'Stock item name is required')
+            else:
+                category = request.POST.get('category')
+                if category not in dict(StockItem.CATEGORY_CHOICES):
+                    category = StockItem.CATEGORY_OTHER
+                unit = request.POST.get('unit', '').strip()[:20] or 'pcs'
+                low = max(Decimal('0'),
+                          _decimal(request.POST.get('low_stock', '0')))
+                cost_raw = request.POST.get('unit_cost', '').strip()
+                item.name = name
+                item.category = category
+                item.unit = unit
+                item.low_stock = low
+                item.unit_cost = _usd_to_cents(cost_raw) if cost_raw else None
+                item.active = request.POST.get('active') == 'on'
+                item.save()
+                messages.success(request, f'Stock item “{name}” updated')
+        elif action == 'delete_item':
+            item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
+            if StockTransaction.objects.filter(item=item).exists():
+                messages.error(request,
+                               f'Cannot delete “{item.name}” — it has stock '
+                               'movements. Mark it inactive instead.')
+            else:
+                name = item.name
+                item.delete()
+                messages.success(request, f'Stock item “{name}” deleted')
+        elif action == 'transaction':
+            item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
+            ttype = request.POST.get('type')
+            if ttype not in dict(StockTransaction.TYPE_CHOICES):
+                messages.error(request, 'Choose a movement type')
+            elif ops_branch is None:
+                messages.error(request, 'Choose a branch first')
+            else:
+                qty = _decimal(request.POST.get('quantity', '0'))
+                if qty <= 0:
+                    messages.error(request, 'Enter a quantity greater than zero')
+                else:
+                    cost_raw = request.POST.get('cost', '').strip()
+                    cost = _usd_to_cents(cost_raw) if cost_raw else None
+                    supplier_id = request.POST.get('supplier') or None
+                    supplier = Supplier.objects.filter(pk=supplier_id).first() \
+                        if supplier_id else None
+                    level, _ = StockLevel.objects.get_or_create(
+                        branch=ops_branch, item=item)
+                    signed = -qty if ttype in StockTransaction.OUT_TYPES else qty
+                    level.quantity = _decimal(level.quantity) + signed
+                    level.save(update_fields=['quantity', 'updated_at'])
+                    StockTransaction.objects.create(
+                        branch=ops_branch, item=item, supplier=supplier,
+                        type=ttype, quantity=qty, cost=cost,
+                        note=request.POST.get('note', '').strip()[:200],
+                        created_by=p.user)
+                    messages.success(request,
+                                     f'{item.name}: {_qty(qty)} '
+                                     f'{item.unit} recorded')
+        elif action == 'add_recipe':
+            stock_item = get_object_or_404(
+                StockItem, pk=request.POST.get('stock_item_id'))
+            item_id = request.POST.get('item_id') or None
+            menu_item = MenuItem.objects.filter(pk=item_id).first() \
+                if item_id else None
+            qty = _decimal(request.POST.get('quantity', '0'))
+            if menu_item is None:
+                messages.error(request, 'Choose a menu item')
+            elif qty <= 0:
+                messages.error(request, 'Enter a quantity greater than zero')
+            else:
+                use, created = MenuItemIngredient.objects.get_or_create(
+                    item=menu_item, stock_item=stock_item,
+                    defaults={'quantity': qty})
+                if not created:
+                    use.quantity = qty
+                    use.save(update_fields=['quantity'])
+                messages.success(request,
+                                 f'{stock_item.name} linked to {menu_item.name}')
+        elif action == 'remove_recipe':
+            use = get_object_or_404(MenuItemIngredient,
+                                    pk=request.POST.get('use_id'))
+            use.delete()
+            messages.success(request, 'Recipe link removed')
+        return redirect('staff_inventory')
+
+    items = list(StockItem.objects.all())
+    level_map = {}
+    if ops_branch is not None:
+        level_map = {
+            l.item_id: l.quantity
+            for l in StockLevel.objects.filter(branch=ops_branch,
+                                               item__in=items)
+        }
+    uses_map = {}
+    for use in MenuItemIngredient.objects.filter(
+            stock_item__in=items).select_related('item'):
+        uses_map.setdefault(use.stock_item_id, []).append({
+            'id': use.id, 'name': use.item.name, 'qty': _qty(use.quantity)})
+    stock_rows = []
+    low_count = 0
+    for it in items:
+        on_hand = _decimal(level_map.get(it.id, Decimal('0'))) \
+            if ops_branch is not None else None
+        low = bool(ops_branch is not None and it.low_stock
+                   and on_hand <= it.low_stock)
+        low_count += 1 if low else 0
+        stock_rows.append({'item': it, 'qty': _qty(on_hand)
+                           if on_hand is not None else None,
+                           'has_qty': on_hand is not None,
+                           'low': low, 'uses': uses_map.get(it.id, [])})
+    transactions = []
+    if ops_branch is not None:
+        for t in StockTransaction.objects.filter(branch=ops_branch) \
+                .select_related('item', 'supplier', 'created_by')[:40]:
+            transactions.append({
+                't': t,
+                'sign': '-' if t.type in StockTransaction.OUT_TYPES else '+',
+                'qty': _qty(t.quantity),
+            })
+    ctx.update({
+        'stock_rows': stock_rows,
+        'menu_items': list(MenuItem.objects.filter(is_available=True)
+                           .order_by('name').values('id', 'name')),
+        'suppliers': list(Supplier.objects.all()),
+        'transactions': transactions,
+        'categories': StockItem.CATEGORY_CHOICES,
+        'txn_types': StockTransaction.TYPE_CHOICES,
+        'low_count': low_count,
+    })
+    return render(request, 'staff_inventory.html', ctx)
+
+
+@staff_page
+def staff_assets(request, p):
+    """Assets/equipment register with maintenance and repair log."""
+    if p.role == StaffProfile.ROLE_WAITER:
+        return redirect('staff_orders')
+    if not _can_manage_ops(p):
+        messages.error(request, 'Admins and managers only')
+        return redirect('staff_menu')
+    ctx = page_context(request, p, 'assets')
+    ctx = _ops_context(request, p, ctx, 'assets')
+    allowed = {str(b.id) for b in ctx['at_branches']}
+
+    def _branch_for_post():
+        if p.sees_all_branches:
+            branch = Branch.objects.filter(
+                pk=request.POST.get('branch')).first()
+            if branch is not None and str(branch.id) in allowed:
+                return branch
+            return None
+        return p.branch
+
+    if request.method == 'POST':
+        action = request.POST.get('action', '')
+        if action == 'add_asset':
+            branch = _branch_for_post()
+            name = request.POST.get('name', '').strip()[:80]
+            if branch is None:
+                messages.error(request, 'Choose a branch for this asset')
+            elif not name:
+                messages.error(request, 'Asset name is required')
+            else:
+                category = request.POST.get('category')
+                if category not in dict(Asset.CATEGORY_CHOICES):
+                    category = Asset.CATEGORY_OTHER
+                status = request.POST.get('status')
+                if status not in dict(Asset.STATUS_CHOICES):
+                    status = Asset.STATUS_WORKING
+                Asset.objects.create(
+                    branch=branch, name=name, category=category,
+                    status=status,
+                    brand_model=request.POST.get('brand_model', '').strip()[:80],
+                    serial_number=request.POST.get('serial_number', '').strip()[:80],
+                    purchase_date=_date_or_none(request.POST.get('purchase_date')),
+                    purchase_cost=_usd_to_cents(request.POST.get('purchase_cost', '')),
+                    warranty_until=_date_or_none(request.POST.get('warranty_until')),
+                    location=request.POST.get('location', '').strip()[:120],
+                    notes=request.POST.get('notes', '').strip()[:300])
+                messages.success(request, f'Asset “{name}” added')
+        elif action in ('edit_asset', 'delete_asset', 'add_event'):
+            asset = get_object_or_404(Asset, pk=request.POST.get('asset_id'))
+            if str(asset.branch_id) not in allowed:
+                messages.error(request, 'That asset belongs to another branch')
+                return redirect('staff_assets')
+            if action == 'edit_asset':
+                name = request.POST.get('name', '').strip()[:80]
+                if not name:
+                    messages.error(request, 'Asset name is required')
+                else:
+                    category = request.POST.get('category')
+                    if category not in dict(Asset.CATEGORY_CHOICES):
+                        category = Asset.CATEGORY_OTHER
+                    status = request.POST.get('status')
+                    if status not in dict(Asset.STATUS_CHOICES):
+                        status = asset.status
+                    cost_raw = request.POST.get('purchase_cost', '').strip()
+                    asset.name = name
+                    asset.category = category
+                    asset.status = status
+                    asset.brand_model = request.POST.get('brand_model', '').strip()[:80]
+                    asset.serial_number = request.POST.get('serial_number', '').strip()[:80]
+                    asset.purchase_date = _date_or_none(request.POST.get('purchase_date'))
+                    asset.purchase_cost = _usd_to_cents(cost_raw) if cost_raw else None
+                    asset.warranty_until = _date_or_none(request.POST.get('warranty_until'))
+                    asset.location = request.POST.get('location', '').strip()[:120]
+                    asset.notes = request.POST.get('notes', '').strip()[:300]
+                    asset.save()
+                    messages.success(request, f'Asset “{name}” updated')
+            elif action == 'delete_asset':
+                if asset.events.exists():
+                    messages.error(request,
+                                   f'Cannot delete “{asset.name}” — it has a '
+                                   'service history. Mark it retired instead.')
+                else:
+                    name = asset.name
+                    asset.delete()
+                    messages.success(request, f'Asset “{name}” deleted')
+            else:
+                etype = request.POST.get('type')
+                if etype not in dict(AssetEvent.TYPE_CHOICES):
+                    messages.error(request, 'Choose an event type')
+                else:
+                    cost_raw = request.POST.get('cost', '').strip()
+                    AssetEvent.objects.create(
+                        asset=asset, type=etype,
+                        event_date=_date_or_none(request.POST.get('event_date'))
+                        or timezone.localdate(),
+                        cost=_usd_to_cents(cost_raw) if cost_raw else None,
+                        note=request.POST.get('note', '').strip()[:300],
+                        created_by=p.user)
+                    messages.success(request, f'{asset.name}: event logged')
+        return redirect('staff_assets')
+
+    assets = list(Asset.objects.filter(branch__in=ctx['at_branches'])
+                  .select_related('branch')
+                  .prefetch_related('events__created_by'))
+    for asset in assets:
+        asset.recent_events = list(asset.events.all()[:6])
+        asset.events_count = asset.events.count()
+    ctx.update({
+        'assets': assets,
+        'form_branches': ctx['at_branches'] if p.sees_all_branches else [],
+        'status_choices': Asset.STATUS_CHOICES,
+        'category_choices': Asset.CATEGORY_CHOICES,
+        'event_types': AssetEvent.TYPE_CHOICES,
+    })
+    return render(request, 'staff_assets.html', ctx)
 
 
 # ---------- Team ----------

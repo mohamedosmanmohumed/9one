@@ -27,6 +27,46 @@ document.addEventListener('click', (e) => {
 });
 setTheme(themeChoice);
 
+/* ---------- Mobile staff navigation ---------- */
+(() => {
+  const toggle = document.querySelector('[data-nav-toggle]');
+  if (!toggle) return;
+  const target = document.getElementById(toggle.getAttribute('aria-controls'));
+  const sidebar = target && target.hasAttribute('data-sidebar');
+  const overlay = document.querySelector('[data-nav-overlay]');
+  let open = false;
+
+  const setOpen = (value) => {
+    open = value;
+    toggle.setAttribute('aria-expanded', String(value));
+    if (sidebar) {
+      target.style.translate = value ? '0 0' : '';
+      target.toggleAttribute('inert', !value && window.innerWidth < 768);
+      if (overlay) overlay.classList.toggle('hidden', !value);
+    } else if (target) {
+      target.classList.toggle('hidden', !value);
+    }
+    document.body.style.overflow = value && sidebar ? 'hidden' : '';
+  };
+
+  window.addEventListener('resize', () => {
+    if (open && window.innerWidth >= 768) setOpen(false);
+    else if (sidebar) target.toggleAttribute('inert', !open && window.innerWidth < 768);
+  });
+  setOpen(false);
+  toggle.addEventListener('click', () => setOpen(!open));
+  if (overlay) overlay.addEventListener('click', () => setOpen(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') setOpen(false);
+  });
+  document.addEventListener('click', (e) => {
+    if (!open || sidebar || !target) return;
+    if (!target.contains(e.target) && !toggle.contains(e.target)) setOpen(false);
+  });
+  if (target) target.querySelectorAll('a').forEach((a) =>
+    a.addEventListener('click', () => setOpen(false)));
+})();
+
 /* ---------- New-order alert (orders page) ---------- */
 // Beeps until staff acknowledge a newly arrived order. Order numbers are
 // tracked in localStorage, and a lightweight poll catches new orders within

@@ -30,9 +30,15 @@ class Branch(models.Model):
 
 
 class MenuItem(models.Model):
+    KIND_FOOD = 'food'
+    KIND_DRINK = 'drink'
+    KIND_CHOICES = [(KIND_FOOD, 'Food'), (KIND_DRINK, 'Drink')]
+
     slug = models.SlugField(max_length=60, unique=True)
     name = models.CharField(max_length=80)
     category = models.CharField(max_length=40)
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES,
+                            default=KIND_DRINK)
     price = models.PositiveIntegerField()
     description = models.CharField(max_length=250, blank=True)
     image = models.URLField(max_length=500, blank=True, help_text="URL to 4K thumbnail image")
@@ -73,6 +79,18 @@ class MenuItemSize(models.Model):
 
     def __str__(self):
         return f'{self.item.name} {self.label}'
+
+
+class MenuCategory(models.Model):
+    """Categories admins/managers register before using them on menu items."""
+    name = models.CharField(max_length=40, unique=True)
+    sort = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['sort', 'name']
+
+    def __str__(self):
+        return self.name
 
 
 class BranchTax(models.Model):
@@ -140,6 +158,201 @@ class Stock(models.Model):
 
     class Meta:
         unique_together = ('branch', 'item')
+
+
+class Supplier(models.Model):
+    """A supplier the cafe buys stock from."""
+    name = models.CharField(max_length=80)
+    phone = models.CharField(max_length=40, blank=True)
+    notes = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class StockItem(models.Model):
+    """A stock-keeping unit: ingredient, supply, packaging, cleaning item…"""
+    CATEGORY_INGREDIENTS = 'ingredients'
+    CATEGORY_SUPPLIES = 'supplies'
+    CATEGORY_PACKAGING = 'packaging'
+    CATEGORY_CLEANING = 'cleaning'
+    CATEGORY_OTHER = 'other'
+    CATEGORY_CHOICES = [
+        (CATEGORY_INGREDIENTS, 'Ingredients'),
+        (CATEGORY_SUPPLIES, 'Supplies'),
+        (CATEGORY_PACKAGING, 'Packaging'),
+        (CATEGORY_CLEANING, 'Cleaning'),
+        (CATEGORY_OTHER, 'Other'),
+    ]
+
+    name = models.CharField(max_length=80)
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES,
+                                default=CATEGORY_OTHER)
+    unit = models.CharField(max_length=20, default='pcs',
+                            help_text="e.g. kg, L, pcs, box, pack")
+    unit_cost = models.PositiveIntegerField(null=True, blank=True,
+                                            help_text="Cost per unit in cents")
+    low_stock = models.DecimalField(max_digits=12, decimal_places=3,
+                                    default=0)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class StockLevel(models.Model):
+    """Current on-hand quantity of a stock item at one branch."""
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE,
+                               related_name='stock_levels')
+    item = models.ForeignKey(StockItem, on_delete=models.CASCADE,
+                             related_name='stock_levels')
+    quantity = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('branch', 'item')
+
+
+class StockTransaction(models.Model):
+    """A stock movement: purchase in, usage/waste out, or manual adjustment."""
+    TYPE_PURCHASE = 'purchase'
+    TYPE_USAGE = 'usage'
+    TYPE_WASTE = 'waste'
+    TYPE_ADJUSTMENT_IN = 'adjustment_in'
+    TYPE_ADJUSTMENT_OUT = 'adjustment_out'
+    TYPE_CHOICES = [
+        (TYPE_PURCHASE, 'Purchase'),
+        (TYPE_USAGE, 'Usage'),
+        (TYPE_WASTE, 'Waste'),
+        (TYPE_ADJUSTMENT_IN, 'Stock in'),
+        (TYPE_ADJUSTMENT_OUT, 'Stock out'),
+    ]
+    OUT_TYPES = {TYPE_USAGE, TYPE_WASTE, TYPE_ADJUSTMENT_OUT}
+
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE,
+                               related_name='stock_transactions')
+    item = models.ForeignKey(StockItem, on_delete=models.PROTECT,
+                             related_name='stock_transactions')
+    supplier = models.ForeignKey(Supplier, on_delete=models.SET_NULL,
+                                 null=True, blank=True,
+                                 related_name='stock_transactions')
+    type = models.CharField(max_length=20, choices=TYPE_CHOICES,
+                            default=TYPE_PURCHASE)
+    quantity = models.DecimalField(max_digits=12, decimal_places=3)
+    cost = models.PositiveIntegerField(null=True, blank=True,
+                                       help_text="Total cost in cents")
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='stock_transactions')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.branch.name} · {self.item.name} {self.get_type_display()}'
+
+
+class MenuItemIngredient(models.Model):
+    """Recipe link: how much of a stock item one menu item uses."""
+    item = models.ForeignKey(MenuItem, on_delete=models.CASCADE,
+                             related_name='ingredients')
+    stock_item = models.ForeignKey(StockItem, on_delete=models.CASCADE,
+                                   related_name='recipe_uses')
+    quantity = models.DecimalField(max_digits=10, decimal_places=3)
+
+    class Meta:
+        unique_together = ('item', 'stock_item')
+
+
+class Asset(models.Model):
+    """Equipment, furniture and other assets operated by a branch."""
+    STATUS_WORKING = 'working'
+    STATUS_NEEDS_REPAIR = 'needs_repair'
+    STATUS_OUT_OF_SERVICE = 'out_of_service'
+    STATUS_RETIRED = 'retired'
+    STATUS_CHOICES = [
+        (STATUS_WORKING, 'Working'),
+        (STATUS_NEEDS_REPAIR, 'Needs repair'),
+        (STATUS_OUT_OF_SERVICE, 'Out of service'),
+        (STATUS_RETIRED, 'Retired'),
+    ]
+    CATEGORY_EQUIPMENT = 'equipment'
+    CATEGORY_FURNITURE = 'furniture'
+    CATEGORY_ELECTRONICS = 'electronics'
+    CATEGORY_KITCHEN = 'kitchen'
+    CATEGORY_OTHER = 'other'
+    CATEGORY_CHOICES = [
+        (CATEGORY_EQUIPMENT, 'Equipment'),
+        (CATEGORY_FURNITURE, 'Furniture'),
+        (CATEGORY_ELECTRONICS, 'Electronics'),
+        (CATEGORY_KITCHEN, 'Kitchen'),
+        (CATEGORY_OTHER, 'Other'),
+    ]
+
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE,
+                               related_name='assets')
+    name = models.CharField(max_length=80)
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES,
+                                default=CATEGORY_OTHER)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES,
+                              default=STATUS_WORKING)
+    brand_model = models.CharField(max_length=80, blank=True)
+    serial_number = models.CharField(max_length=80, blank=True)
+    purchase_date = models.DateField(null=True, blank=True)
+    purchase_cost = models.PositiveIntegerField(null=True, blank=True,
+                                                help_text="Cost in cents")
+    warranty_until = models.DateField(null=True, blank=True)
+    location = models.CharField(max_length=120, blank=True)
+    notes = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return f'{self.branch.name} · {self.name}'
+
+
+class AssetEvent(models.Model):
+    """Maintenance, repair, inspection or note logged against an asset."""
+    TYPE_MAINTENANCE = 'maintenance'
+    TYPE_REPAIR = 'repair'
+    TYPE_INSPECTION = 'inspection'
+    TYPE_NOTE = 'note'
+    TYPE_CHOICES = [
+        (TYPE_MAINTENANCE, 'Maintenance'),
+        (TYPE_REPAIR, 'Repair'),
+        (TYPE_INSPECTION, 'Inspection'),
+        (TYPE_NOTE, 'Note'),
+    ]
+
+    asset = models.ForeignKey(Asset, on_delete=models.PROTECT,
+                              related_name='events')
+    type = models.CharField(max_length=20, choices=TYPE_CHOICES,
+                            default=TYPE_NOTE)
+    event_date = models.DateField(default=timezone.localdate)
+    cost = models.PositiveIntegerField(null=True, blank=True,
+                                       help_text="Cost in cents")
+    note = models.CharField(max_length=300, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='asset_events')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-event_date', '-created_at']
+
+    def __str__(self):
+        return f'{self.asset.name} · {self.get_type_display()}'
 
 
 class BranchTable(models.Model):

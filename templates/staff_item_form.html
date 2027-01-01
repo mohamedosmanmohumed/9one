@@ -8,8 +8,13 @@
   {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
   <label class="text-sm font-semibold">Name<input name="name" required maxlength="40" class="field mt-1"></label>
   <label class="text-sm font-semibold">Category
-    <select name="cat" class="field mt-1">
-      {% for cat in categories %}<option>{{ cat }}</option>{% endfor %}
+    <select name="cat" class="field mt-1" required>
+      {% if not categories %}<option value="" disabled selected>Add a category first</option>{% endif %}
+      {% for cat in categories %}<option value="{{ cat }}">{{ cat }}</option>{% endfor %}
+    </select></label>
+  <label class="text-sm font-semibold">Type
+    <select name="kind" class="field mt-1">
+      {% for value, label in kind_choices %}<option value="{{ value }}" {% if value == 'drink' %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></label>
   <label class="text-sm font-semibold">Price in USD<input name="price" type="number" min="1" max="999" required class="field mt-1"></label>
   <label class="text-sm font-semibold">Short description<input name="desc" required maxlength="80" class="field mt-1"></label>
