@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.db import models
+from django.db.models.signals import post_save
+from django.dispatch import receiver
 from django.utils import timezone
 
 
@@ -250,6 +252,8 @@ class StockTransaction(models.Model):
     cost = models.PositiveIntegerField(null=True, blank=True,
                                        help_text="Total cost in cents")
     note = models.CharField(max_length=200, blank=True)
+    order = models.ForeignKey('Order', on_delete=models.SET_NULL, null=True,
+                              blank=True, related_name='stock_moves')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
                                    blank=True, related_name='stock_transactions')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -489,3 +493,10 @@ class CustomerState(models.Model):
 
     def __str__(self):
         return f'Customer {self.token[:8]}'
+
+
+@receiver(post_save, sender=Order)
+def _deduct_stock(sender, instance, raw=False, **kwargs):
+    if not raw:
+        from .stock import sync_order
+        sync_order(instance)

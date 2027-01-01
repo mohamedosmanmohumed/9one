@@ -7,6 +7,9 @@ from decimal import Decimal, InvalidOperation
 from functools import wraps
 from urllib.parse import urlencode
 
+from django.core.cache import cache
+from django.db import transaction
+from django.db.models import Sum
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
@@ -20,6 +23,7 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
 from . import customer
+from . import stock
 from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
                      Expense, MenuCategory, MenuItem, MenuItemIngredient,
                      Order, OrderFeedback, PaymentMethod, SiteFeedback,
@@ -128,12 +132,18 @@ def staff_login(request):
     if current and current.on_shift:
         return redirect('staff')
     error = off_shift if current else ''
-    if request.method == 'POST':
+    key = 'login-fail:%s:%s' % (
+        request.META.get('REMOTE_ADDR'),
+        request.POST.get('username', '').strip().lower()[:60].replace(' ', '_'))
+    if request.method == 'POST' and cache.get(key, 0) >= 5:
+        error = 'Too many attempts. Try again in 10 minutes.'
+    elif request.method == 'POST':
         user = authenticate(request,
                             username=request.POST.get('username', '').strip(),
                             password=request.POST.get('password', ''))
         p = getattr(user, 'profile', None) if user else None
         if user and p and p.on_shift:
+            cache.delete(key)
             login(request, user)
             return redirect('staff_overview'
                             if p.role in (StaffProfile.ROLE_ADMIN,
@@ -141,6 +151,8 @@ def staff_login(request):
                             else ('staff_order'
                                   if p.role == StaffProfile.ROLE_CASHIER
                                   else 'staff_orders'))
+        if not user:
+            cache.set(key, cache.get(key, 0) + 1, 600)
         error = off_shift if p else 'Invalid username or password'
     return render(request, 'staff_login.html', {'error': error})
 
@@ -204,7 +216,8 @@ def _money(cents):
 
 def _decimal(value, default=Decimal('0')):
     try:
-        return Decimal(str(value).strip())
+        d = Decimal(str(value).strip())
+        return d if d.is_finite() and abs(d) < 100_000_000 else default
     except (InvalidOperation, ValueError, AttributeError):
         return default
 
@@ -217,8 +230,9 @@ def _qty(value):
 
 def _usd_to_cents(value):
     try:
-        return int(round(float(value) * 100))
-    except (TypeError, ValueError):
+        cents = int(round(float(value) * 100))
+        return cents if 0 <= cents <= 100_000_000 else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -680,6 +694,9 @@ def staff_order_cancel(request, p, number):
                    .exclude(status__in=Order.CLOSED)
                    .update(status=Order.STATUS_CANCELLED, actors=actors))
         if changed:
+            # o.status is the stage before cancelling
+            if o.status == Order.STATUS_NEW:
+                stock.return_order(o)
             messages.success(request, f'Order #{o.number} cancelled')
         else:
             messages.error(request, f'Order #{o.number} is paid or already '
@@ -882,7 +899,7 @@ def staff_income(request, p):
         'date_to': filt.get('date_to', ''),
         'revenue': revenue,
         'expense_total': expense_total,
-        'net': revenue - expense_total,
+        'net': revenue - sum(tax_by_name.values()) - expense_total,
         'tax_by_name': sorted(tax_by_name.items(), key=lambda kv: -kv[1]),
         'tax_total': sum(tax_by_name.values()),
         'by_category': sorted(by_cat.items(), key=lambda kv: -kv[1]),
@@ -898,10 +915,12 @@ def staff_income(request, p):
             if end:
                 oq = oq.filter(created_at__lt=end)
                 eq = eq.filter(spent_on__lt=timezone.localtime(end).date())
-            r_ = sum(o.total for o in oq.only('total'))
+            paid = list(oq.only('total', 'tax'))
+            r_ = sum(o.total for o in paid)
             x_ = sum(e.amount for e in eq.only('amount'))
             rows.append({'name': b.name, 'revenue': r_,
-                         'expenses': x_, 'net': r_ - x_})
+                         'expenses': x_,
+                         'net': r_ - sum(o.tax for o in paid) - x_})
         ctx['by_branch'] = rows
     return render(request, 'staff_income.html', ctx)
 
@@ -924,7 +943,8 @@ def staff_expenses(request, p):
     expenses = list(_expense_scope(request, p, ctx)[:300])
     ctx.update({
         'expenses': expenses,
-        'expenses_total': sum(e.amount for e in expenses),
+        'expenses_total': _expense_scope(request, p, ctx).aggregate(
+            t=Sum('amount'))['t'] or 0,
         'categories': Expense.CATEGORY_CHOICES,
         'form_branches': (ctx['all_branches'] if p.role == StaffProfile.ROLE_ADMIN
                           else []),
@@ -1281,6 +1301,28 @@ def _date_or_none(value):
         return None
 
 
+@transaction.atomic
+def _record_movement(branch, item, ttype, qty, cost, supplier, note, user):
+    """Stock movement plus, for purchases, average cost and the expense."""
+    purchase = ttype == StockTransaction.TYPE_PURCHASE
+    if purchase and cost:
+        held = max(Decimal('0'), sum(
+            (l.quantity for l in StockLevel.objects.filter(item=item)),
+            Decimal('0')))
+        if item.unit_cost is None:
+            held = Decimal('0')
+        item.unit_cost = round((held * (item.unit_cost or 0) + cost) / (held + qty))
+        item.save(update_fields=['unit_cost'])
+        Expense.objects.create(
+            branch=branch, amount=cost, created_by=user,
+            category=(Expense.CATEGORY_INGREDIENTS
+                      if item.category == StockItem.CATEGORY_INGREDIENTS
+                      else Expense.CATEGORY_SUPPLIES),
+            note=f'Stock purchase: {item.name}'[:200])
+    stock.move(branch, item, ttype, qty, cost=cost, supplier=supplier,
+               note=note, created_by=user)
+
+
 @staff_page
 def staff_inventory(request, p):
     """Stock items, quantities, movements, recipes and suppliers."""
@@ -1295,7 +1337,11 @@ def staff_inventory(request, p):
 
     if request.method == 'POST':
         action = request.POST.get('action', '')
-        if action == 'add_supplier':
+        if (action in ('edit_item', 'delete_item', 'add_recipe', 'remove_recipe')
+                and not p.sees_all_branches):
+            messages.error(request, 'Only the owner can change the shared '
+                                    'stock list and recipes')
+        elif action == 'add_supplier':
             name = request.POST.get('name', '').strip()[:80]
             if name:
                 _, created = Supplier.objects.get_or_create(name=name)
@@ -1363,22 +1409,20 @@ def staff_inventory(request, p):
                 else:
                     cost_raw = request.POST.get('cost', '').strip()
                     cost = _usd_to_cents(cost_raw) if cost_raw else None
-                    supplier_id = request.POST.get('supplier') or None
+                    supplier_id = request.POST.get('supplier', '')
                     supplier = Supplier.objects.filter(pk=supplier_id).first() \
-                        if supplier_id else None
-                    level, _ = StockLevel.objects.get_or_create(
-                        branch=ops_branch, item=item)
-                    signed = -qty if ttype in StockTransaction.OUT_TYPES else qty
-                    level.quantity = _decimal(level.quantity) + signed
-                    level.save(update_fields=['quantity', 'updated_at'])
-                    StockTransaction.objects.create(
-                        branch=ops_branch, item=item, supplier=supplier,
-                        type=ttype, quantity=qty, cost=cost,
-                        note=request.POST.get('note', '').strip()[:200],
-                        created_by=p.user)
-                    messages.success(request,
-                                     f'{item.name}: {_qty(qty)} '
-                                     f'{item.unit} recorded')
+                        if supplier_id.isdigit() else None
+                    try:
+                        if cost_raw and cost is None:
+                            raise stock.NotEnoughStock('Enter a valid cost')
+                        _record_movement(
+                            ops_branch, item, ttype, qty, cost, supplier,
+                            request.POST.get('note', '').strip()[:200], p.user)
+                    except stock.NotEnoughStock as e:
+                        messages.error(request, str(e))
+                    else:
+                        messages.success(request, f'{item.name}: {_qty(qty)} '
+                                                  f'{item.unit} recorded')
         elif action == 'add_recipe':
             stock_item = get_object_or_404(
                 StockItem, pk=request.POST.get('stock_item_id'))
@@ -1552,6 +1596,14 @@ def staff_assets(request, p):
                         cost=_usd_to_cents(cost_raw) if cost_raw else None,
                         note=request.POST.get('note', '').strip()[:300],
                         created_by=p.user)
+                    spent = _usd_to_cents(cost_raw) if cost_raw else None
+                    if spent:
+                        Expense.objects.create(
+                            branch=asset.branch, amount=spent, created_by=p.user,
+                            category=Expense.CATEGORY_MAINTENANCE,
+                            spent_on=_date_or_none(request.POST.get('event_date'))
+                            or timezone.localdate(),
+                            note=f'{asset.name}: {etype}'[:200])
                     messages.success(request, f'{asset.name}: event logged')
         return redirect('staff_assets')
 
@@ -1561,8 +1613,12 @@ def staff_assets(request, p):
     for asset in assets:
         asset.recent_events = list(asset.events.all()[:6])
         asset.events_count = asset.events.count()
+    status_counts = {s: 0 for s, _ in Asset.STATUS_CHOICES}
+    for a in assets:
+        status_counts[a.status] += 1
     ctx.update({
         'assets': assets,
+        'status_counts': status_counts,
         'form_branches': ctx['at_branches'] if p.sees_all_branches else [],
         'status_choices': Asset.STATUS_CHOICES,
         'category_choices': Asset.CATEGORY_CHOICES,

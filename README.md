@@ -5,6 +5,7 @@ Django app: customer menu and table ordering, mobile-money payment page, and a s
 ## Run locally
     python -m venv .venv && . .venv/bin/activate
     pip install -r requirements.txt
+    cp .env.example .env   # or create .env with DEBUG=True (local only; already gitignored)
     python manage.py migrate
     python manage.py seed_menu     # the real menu
     python manage.py seed          # demo branches, staff and orders (never on a live site)
