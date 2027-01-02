@@ -1,0 +1,21 @@
+.lang-switch{position:fixed;inset-inline-end:12px;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:60;padding:.5rem .9rem;border-radius:999px;background:#1f3d2b;color:#fff;border:1px solid #fff6;font-weight:600}
+[dir=rtl] *{letter-spacing:0!important}
+[dir=rtl] .text-left{text-align:right}
+[dir=rtl] .text-right{text-align:left}
+[dir=rtl] .ml-auto{margin-left:0;margin-right:auto}
+[dir=rtl] .mr-auto{margin-right:0;margin-left:auto}
+/* Flip physical directional utilities used in templates */
+[dir=rtl] .mr-2{margin-right:0;margin-left:.5rem}
+[dir=rtl] .ml-1{margin-left:0;margin-right:.25rem}
+[dir=rtl] .-ml-5{margin-left:0;margin-right:-1.25rem}
+[dir=rtl] .pl-2{padding-left:0;padding-right:.5rem}
+[dir=rtl] .right-2{right:auto;left:.5rem}
+[dir=rtl] .right-0\.5{right:auto;left:.125rem}
+[dir=rtl] .-right-2\.5{right:auto;left:-.625rem}
+[dir=rtl] .focus\:left-2:focus{left:auto;right:.5rem}
+/* Track-order progress line sits beside the dots */
+[dir=rtl] .tsteps:before,[dir=rtl] .tfill{left:auto;right:21px}
+/* Cart drawer docks left and slides from the left in RTL */
+[dir=rtl] dialog.drawer{inset:0 auto 0 0}
+[dir=rtl] dialog.drawer[open]{animation-name:slide-in-rtl}
+@keyframes slide-in-rtl{0%{transform:translate(-100%)}}

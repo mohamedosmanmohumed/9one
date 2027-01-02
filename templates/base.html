@@ -30,6 +30,7 @@
   #feedback-dialog::backdrop { background: rgba(10, 16, 10, .55); }
   #feedback-dialog form { display: flex; flex-direction: column; gap: .75rem; }
 </style>
+<link rel="stylesheet" href="{% static 'css/rtl.css' %}">
 </head>
 <body>
 <a href="#main" id="skip" class="btn-gold sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50">Skip to content</a>
@@ -182,5 +183,6 @@
 
 {% block extra_js %}{% endblock %}
 <script src="{% static 'js/app.js' %}"></script>
+{% block i18n_js %}<script src="{% static 'js/i18n.js' %}"></script>{% endblock %}
 </body>
 </html>

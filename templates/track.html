@@ -39,14 +39,16 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
+  var LOC = 'en-US';
+  try { if (localStorage.getItem('lang') === 'ar') LOC = 'ar'; } catch (e) {}
   function money(n) { return '$' + Number(n).toFixed(2); }
   function fmtTime(iso) {
     if (!iso) return '';
-    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(iso).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' });
   }
   function fmtDate(iso) {
     var d = new Date(iso);
-    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + fmtTime(iso);
+    return d.toLocaleDateString(LOC, { day: 'numeric', month: 'short' }) + ', ' + fmtTime(iso);
   }
 
   function stepHtml(s, i) {
