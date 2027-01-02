@@ -1493,6 +1493,7 @@ def staff_inventory(request, p):
         'categories': StockItem.CATEGORY_CHOICES,
         'txn_types': StockTransaction.TYPE_CHOICES,
         'low_count': low_count,
+        'can_edit_shared': p.sees_all_branches,
     })
     return render(request, 'staff_inventory.html', ctx)
 
@@ -1589,6 +1590,9 @@ def staff_assets(request, p):
                     messages.error(request, 'Choose an event type')
                 else:
                     cost_raw = request.POST.get('cost', '').strip()
+                    if cost_raw and _usd_to_cents(cost_raw) is None:
+                        messages.error(request, 'Enter a valid cost')
+                        return redirect('staff_assets')
                     AssetEvent.objects.create(
                         asset=asset, type=etype,
                         event_date=_date_or_none(request.POST.get('event_date'))

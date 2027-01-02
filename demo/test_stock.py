@@ -53,3 +53,8 @@ class StockTests(TestCase):
             self.assertEqual(self.txn(**bad).status_code, 302)
         self.assertEqual(self.level(), Decimal('10.000'))
         self.assertEqual(StockTransaction.objects.count(), 1)
+
+    def test_manager_has_no_shared_edit_forms(self):
+        page = self.client.get('/staff/inventory/').content.decode()
+        for action in ('edit_item', 'delete_item', 'add_recipe', 'remove_recipe'):
+            self.assertNotIn(f'value="{action}"', page)
