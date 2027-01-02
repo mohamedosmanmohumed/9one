@@ -1,157 +1,92 @@
 {% extends 'staff_base.html' %}
 {% load menu_extras %}
 
-{% block title %}Assets | 9ONE CAFÉ Staff{% endblock %}
-{% block page_title %}Assets{% endblock %}
+{% block title %}Equipment | 9ONE CAFÉ Staff{% endblock %}
+{% block page_title %}Equipment{% endblock %}
 
 {% block staff_content %}
-{% if ops_branches %}
-<form method="get" class="mb-4 max-w-xs">
-  <input type="hidden" name="at" value="all">
-  <label class="block text-sm font-semibold">Branch
-    <select name="ops_at" class="field mt-1" onchange="this.form.submit()">
-      {% for b in ops_branches %}<option value="{{ b.id }}" {% if ops_at == b.id|stringformat:'s' %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
-    </select>
-  </label>
-</form>
-{% else %}
-<p class="mb-4 text-sm font-semibold text-muted">Assets for {{ me.branch_name }}.</p>
-{% endif %}
+<dl class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <div class="card p-4"><dt class="text-xs font-semibold text-muted">Broken</dt><dd class="font-display text-2xl {% if broken %}text-red-600{% endif %}">{{ broken }}</dd></div>
+  <div class="card p-4"><dt class="text-xs font-semibold text-muted">Service due</dt><dd class="font-display text-2xl {% if service_due %}text-amber-700{% endif %}">{{ service_due }}</dd></div>
+  <div class="card p-4"><dt class="text-xs font-semibold text-muted">Value of {{ total }} item{{ total|pluralize }}</dt><dd class="font-display text-2xl break-words">{{ value|money }}</dd></div>
+  <div class="card p-4"><dt class="text-xs font-semibold text-muted">Spent on repairs and service</dt><dd class="font-display text-2xl break-words">{{ repair_total|money }}</dd></div>
+</dl>
 
-<div class="mb-4 flex flex-wrap items-center gap-2 text-sm font-semibold">
-  <span class="card px-3 py-1.5">{{ assets|length }} asset{{ assets|length|pluralize }}</span>
-  <span class="card px-3 py-1.5 text-forest">{{ status_counts.working }} working</span>
-  {% if status_counts.needs_repair %}<span class="card px-3 py-1.5 text-amber-700">{{ status_counts.needs_repair }} need repair</span>{% endif %}
-  {% if status_counts.out_of_service %}<span class="card px-3 py-1.5 text-red-600">{{ status_counts.out_of_service }} out of service</span>{% endif %}
-</div>
-
-<div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+<div class="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
   <section class="card p-4">
-    <h2 class="text-xl font-semibold">Registered assets</h2>
-    <p class="mt-1 text-sm text-muted">Equipment, furniture and electronics with their service history. Open <strong>Manage</strong> to log maintenance or update details.</p>
-    <ul class="mt-4 divide-y divide-line">
+    <h2 class="text-xl font-semibold">All equipment</h2>
+    <p class="mt-1 text-sm text-muted">Tap an item to report a problem or record a repair. Things that need you are listed first.</p>
+    <ul class="mt-3 divide-y divide-line">
       {% for asset in assets %}
-      <li class="py-3">
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="min-w-40 flex-1">
-            <p class="font-semibold break-words">{{ asset.name }}
-              <span class="rounded-full px-2 py-0.5 text-xs font-semibold {% if asset.status == 'working' %}bg-forest/10 text-forest{% elif asset.status == 'needs_repair' %}bg-amber-100 text-amber-700{% elif asset.status == 'out_of_service' %}bg-red-100 text-red-600{% else %}bg-line text-muted{% endif %}">{{ asset.get_status_display }}</span>
-            </p>
-            <p class="text-sm text-muted">{{ asset.get_category_display }}{% if asset.brand_model %} · {{ asset.brand_model }}{% endif %}{% if me.sees_all %} · {{ asset.branch.name }}{% endif %}{% if asset.location %} · {{ asset.location }}{% endif %}</p>
-            {% if asset.serial_number %}<p class="text-xs text-muted">S/N {{ asset.serial_number }}</p>{% endif %}
-          </div>
-          <div class="text-right text-sm">
-            {% if asset.purchase_cost %}<p class="font-semibold">{{ asset.purchase_cost|money }}</p>{% endif %}
-            {% if asset.warranty_until %}<p class="text-xs text-muted">Warranty to {{ asset.warranty_until|date:'d M Y' }}</p>{% endif %}
-            <p class="text-xs text-muted">{{ asset.events_count }} event{{ asset.events_count|pluralize }}</p>
-          </div>
-          <details class="w-full">
-            <summary class="btn-line inline-flex w-fit cursor-pointer px-4 py-2 text-sm">Manage</summary>
-            <div class="mt-3 grid gap-3 lg:grid-cols-2">
-              <form method="post" class="card grid content-start gap-2 p-3">
-                {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
-                <input type="hidden" name="action" value="add_event">
-                <input type="hidden" name="asset_id" value="{{ asset.id }}">
-                <h3 class="text-sm font-semibold">Log service</h3>
-                <label class="text-xs font-semibold">Type
-                  <select name="type" class="field mt-1">
-                    {% for value, label in event_types %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-                  </select></label>
-                <label class="text-xs font-semibold">Date<input name="event_date" type="date" value="{% now 'Y-m-d' %}" class="field mt-1"></label>
-                <label class="text-xs font-semibold">Cost USD<input name="cost" type="number" min="0" step="0.01" class="field mt-1"></label>
-                <label class="text-xs font-semibold">Note<input name="note" maxlength="300" class="field mt-1"></label>
-                <button class="btn-gold px-4 py-2 text-sm">Log event</button>
-              </form>
-              <div class="space-y-3">
-                {% if asset.recent_events %}
-                <div class="card p-3">
-                  <h3 class="text-sm font-semibold">Service history</h3>
-                  <ul class="mt-2 space-y-1 text-sm">
-                    {% for e in asset.recent_events %}
-                    <li class="rounded-xl bg-page px-3 py-2">
-                      <p class="font-semibold">{{ e.get_type_display }} · {{ e.event_date|date:'d M Y' }}{% if e.cost %} · {{ e.cost|money }}{% endif %}</p>
-                      {% if e.note %}<p class="text-muted">{{ e.note }}</p>{% endif %}
-                      <p class="text-xs text-muted">{% if e.created_by %}{{ e.created_by.get_full_name|default:e.created_by.username }} · {% endif %}{{ e.created_at|date:'d M Y H:i' }}</p>
-                    </li>
-                    {% endfor %}
-                  </ul>
-                </div>
-                {% endif %}
-                <details class="card p-3">
-                  <summary class="cursor-pointer text-sm font-semibold">Edit details &amp; remove</summary>
-                  <div class="mt-3 space-y-3">
-                    <form method="post" class="grid gap-2 sm:grid-cols-2">
-                      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
-                      <input type="hidden" name="action" value="edit_asset">
-                      <input type="hidden" name="asset_id" value="{{ asset.id }}">
-                      <label class="text-xs font-semibold sm:col-span-2">Name<input name="name" value="{{ asset.name }}" maxlength="80" required class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Category
-                        <select name="category" class="field mt-1">
-                          {% for value, label in category_choices %}<option value="{{ value }}" {% if value == asset.category %}selected{% endif %}>{{ label }}</option>{% endfor %}
-                        </select></label>
-                      <label class="text-xs font-semibold">Status
-                        <select name="status" class="field mt-1">
-                          {% for value, label in status_choices %}<option value="{{ value }}" {% if value == asset.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
-                        </select></label>
-                      <label class="text-xs font-semibold">Brand / model<input name="brand_model" value="{{ asset.brand_model }}" maxlength="80" class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Serial no.<input name="serial_number" value="{{ asset.serial_number }}" maxlength="80" class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Purchase date<input name="purchase_date" type="date" value="{{ asset.purchase_date|date:'Y-m-d' }}" class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Purchase cost USD<input name="purchase_cost" type="number" min="0" step="0.01" value="{% if asset.purchase_cost %}{{ asset.purchase_cost|usd }}{% endif %}" class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Warranty until<input name="warranty_until" type="date" value="{{ asset.warranty_until|date:'Y-m-d' }}" class="field mt-1"></label>
-                      <label class="text-xs font-semibold">Location<input name="location" value="{{ asset.location }}" maxlength="120" class="field mt-1"></label>
-                      <label class="text-xs font-semibold sm:col-span-2">Notes<input name="notes" value="{{ asset.notes }}" maxlength="300" class="field mt-1"></label>
-                      <button class="btn-line px-4 py-2 text-sm sm:col-span-2">Save asset</button>
-                    </form>
-                    <form method="post" action="{% url 'staff_assets' %}" onsubmit="return confirm('Delete this asset? This can\'t be undone.')">
-                      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
-                      <input type="hidden" name="action" value="delete_asset">
-                      <input type="hidden" name="asset_id" value="{{ asset.id }}">
-                      <button class="btn-line w-full px-4 py-2 text-sm font-semibold text-red-600">Delete asset</button>
-                    </form>
-                  </div>
-                </details>
-              </div>
+      <li>
+        <details>
+          <summary class="cursor-pointer py-3">
+            <span class="font-semibold break-words">{{ asset.name }}</span>
+            {% for css, text in asset.flags %}<span class="rounded-full px-2 py-0.5 text-xs font-semibold {{ css }}">{{ text }}</span>{% empty %}<span class="rounded-full bg-forest/10 px-2 py-0.5 text-xs font-semibold text-forest">{{ asset.get_status_display }}</span>{% endfor %}
+            <span class="block text-sm text-muted">{% if many %}{{ asset.branch.name }} · {% endif %}{{ asset.get_category_display }}{% if asset.location %} · {{ asset.location }}{% endif %}{% if asset.next_service %} · next service {{ asset.next_service|date:'d M Y' }}{% endif %}</span>
+          </summary>
+          <div class="grid gap-3 pb-4 sm:grid-cols-2">
+            {% if asset.broken %}
+            <form method="post" class="card grid content-start gap-2 p-3">
+              {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="mark_fixed"><input type="hidden" name="asset_id" value="{{ asset.id }}">
+              <h3 class="font-semibold">It is fixed</h3>
+              <label class="text-xs font-semibold">Repair cost, USD<input name="cost" type="number" inputmode="decimal" min="0" step="0.01" class="field mt-1"></label>
+              <label class="text-xs font-semibold">What was done<input name="note" maxlength="300" class="field mt-1"></label>
+              <button class="btn-green">Mark as working</button>
+            </form>
+            {% else %}
+            <form method="post" class="card grid content-start gap-2 p-3">
+              {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="report_problem"><input type="hidden" name="asset_id" value="{{ asset.id }}">
+              <h3 class="font-semibold">Report a problem</h3>
+              <label class="text-xs font-semibold">What is wrong?<input name="note" maxlength="290" required class="field mt-1"></label>
+              <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" name="stopped" class="size-4 accent-forest"> We can't use it at all</label>
+              <button class="btn-line">Report problem</button>
+            </form>
+            {% endif %}
+            <form method="post" class="card grid content-start gap-2 p-3">
+              {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="serviced"><input type="hidden" name="asset_id" value="{{ asset.id }}">
+              <h3 class="font-semibold">Routine service done</h3>
+              <label class="text-xs font-semibold">Date<input name="event_date" type="date" value="{{ today|date:'Y-m-d' }}" class="field mt-1"></label>
+              <label class="text-xs font-semibold">Cost, USD<input name="cost" type="number" inputmode="decimal" min="0" step="0.01" class="field mt-1"></label>
+              <label class="text-xs font-semibold">Note<input name="note" maxlength="300" class="field mt-1"></label>
+              <button class="btn-line">Record service</button>
+            </form>
+            <div class="card p-3 sm:col-span-2">
+              <h3 class="font-semibold">History{% if asset.repair_spend %} · {{ asset.repair_spend|money }} spent{% endif %}</h3>
+              <ul class="mt-1 space-y-1 text-sm">
+                {% for e in asset.recent_events %}
+                <li><b>{{ e.get_type_display }}</b> {{ e.event_date|date:'d M Y' }}{% if e.cost %} · {{ e.cost|money }}{% endif %}{% if e.note %} · {{ e.note }}{% endif %}{% if e.created_by %} <span class="text-muted">by {{ e.created_by.get_full_name|default:e.created_by.username }}</span>{% endif %}</li>
+                {% empty %}<li class="text-muted">Nothing recorded yet.</li>{% endfor %}
+              </ul>
             </div>
-          </details>
-        </div>
+            <details class="card p-3 sm:col-span-2">
+              <summary class="cursor-pointer text-sm font-semibold">Details and settings{% if asset.serial_number %} · S/N {{ asset.serial_number }}{% endif %}</summary>
+              <form method="post" class="mt-3 grid gap-2 sm:grid-cols-2">
+                {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="edit_asset"><input type="hidden" name="asset_id" value="{{ asset.id }}">
+                {% include 'staff_asset_fields.html' with a=asset %}
+                <button class="btn-line sm:col-span-2">Save</button>
+              </form>
+              <form method="post" class="mt-2" onsubmit="return confirm('Delete this equipment? This can\'t be undone.')">
+                {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="delete_asset"><input type="hidden" name="asset_id" value="{{ asset.id }}">
+                <button class="text-xs font-semibold text-red-600 underline">Delete</button>
+              </form>
+            </details>
+          </div>
+        </details>
       </li>
       {% empty %}
-      <li class="p-4 text-sm text-muted">No assets registered yet — add the first one using “Register asset” on the right.</li>
+      <li class="py-4 text-sm text-muted">No equipment yet. Add the espresso machine, grinder and fridges first.</li>
       {% endfor %}
     </ul>
   </section>
 
-  <details class="card p-4 lg:sticky lg:top-24">
-    <summary class="cursor-pointer">
-      <h2 class="text-xl font-semibold">Register asset</h2>
-      <p class="mt-1 text-sm text-muted">Equipment, furniture or electronics the branch owns or operates.</p>
-    </summary>
-    <form method="post" class="mt-4 grid gap-3">
-      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}">
-      <input type="hidden" name="action" value="add_asset">
-      {% if form_branches %}
-      <label class="text-sm font-semibold">Branch
-        <select name="branch" class="field mt-1">
-          {% for b in form_branches %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}
-        </select></label>
-      {% endif %}
-      <label class="text-sm font-semibold">Name<input name="name" maxlength="80" required class="field mt-1" placeholder="Espresso machine, Table 4…"></label>
-      <label class="text-sm font-semibold">Category
-        <select name="category" class="field mt-1">
-          {% for value, label in category_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-        </select></label>
-      <label class="text-sm font-semibold">Status
-        <select name="status" class="field mt-1">
-          {% for value, label in status_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-        </select></label>
-      <label class="text-sm font-semibold">Brand / model<input name="brand_model" maxlength="80" class="field mt-1"></label>
-      <label class="text-sm font-semibold">Serial number<input name="serial_number" maxlength="80" class="field mt-1"></label>
-      <label class="text-sm font-semibold">Purchase date<input name="purchase_date" type="date" class="field mt-1"></label>
-      <label class="text-sm font-semibold">Purchase cost USD<input name="purchase_cost" type="number" min="0" step="0.01" class="field mt-1"></label>
-      <label class="text-sm font-semibold">Warranty until<input name="warranty_until" type="date" class="field mt-1"></label>
-      <label class="text-sm font-semibold">Location<input name="location" maxlength="120" class="field mt-1" placeholder="Kitchen, terrace…"></label>
-      <label class="text-sm font-semibold">Notes<input name="notes" maxlength="300" class="field mt-1"></label>
-      <button class="btn-gold px-4 py-2 text-sm">Add asset</button>
+  <details class="card p-4" {% if not assets %}open{% endif %}>
+    <summary class="cursor-pointer text-lg font-semibold">Add equipment</summary>
+    <form method="post" class="mt-3 grid gap-3">
+      {% csrf_token %}<input type="hidden" name="at" value="{{ at }}"><input type="hidden" name="action" value="add_asset">
+      {% if form_branches %}<label class="text-xs font-semibold">Branch<select name="branch" class="field mt-1">{% for b in form_branches %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}</select></label>{% endif %}
+      {% include 'staff_asset_fields.html' with a=None %}
+      <button class="btn-gold">Add</button>
     </form>
   </details>
 </div>

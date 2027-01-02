@@ -1,0 +1,1 @@
+{% if many %}<label class="text-xs font-semibold">Branch<select name="branch" class="field mt-1">{% for b in branches_shown %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}</select></label>{% elif branches_shown %}<input type="hidden" name="branch" value="{{ branches_shown.0.id }}">{% endif %}

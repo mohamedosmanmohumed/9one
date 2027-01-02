@@ -1,0 +1,7 @@
+{% load menu_extras %}
+<label class="text-xs font-semibold sm:col-span-2">Name<input name="name" value="{{ item.name|default:'' }}" maxlength="80" required class="field mt-1"></label>
+<label class="text-xs font-semibold">Type<select name="category" class="field mt-1">{% for value, label in categories %}<option value="{{ value }}" {% if value == item.category %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label class="text-xs font-semibold">Counted in (kg, L, pcs)<input name="unit" value="{{ item.unit|default:'pcs' }}" maxlength="20" class="field mt-1"></label>
+<label class="text-xs font-semibold">Order when down to<input name="low_stock" type="number" inputmode="decimal" min="0" step="0.001" value="{{ item.low_stock|default:0 }}" class="field mt-1"></label>
+<label class="text-xs font-semibold">Fill back up to<input name="par_level" type="number" inputmode="decimal" min="0" step="0.001" value="{{ item.par_level|default:0 }}" class="field mt-1"></label>
+<label class="text-xs font-semibold sm:col-span-2">Usual price for one unit, USD<input name="unit_cost" type="number" inputmode="decimal" min="0" step="0.01" value="{% if item.unit_cost %}{{ item.unit_cost|usd }}{% endif %}" class="field mt-1"></label>

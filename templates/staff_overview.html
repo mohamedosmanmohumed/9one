@@ -15,6 +15,19 @@
   <div class="card flex min-w-0 items-center gap-3 p-4"><span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-forest/10 text-forest dark:bg-gold/15 dark:text-gold"><svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z"/></svg></span>
     <div class="min-w-0"><dt class="truncate text-xs font-semibold text-muted">Open orders</dt><dd class="font-display text-2xl break-words text-accent">{{ open_orders }}</dd></div></div>
 </dl>
+{% if show_attention %}
+<section class="card mt-4 p-4"><h2 class="text-xl font-semibold">Needs your attention</h2>
+  <ul class="mt-2 divide-y divide-line">
+    {% for r in attention %}
+    <li><a class="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 hover:bg-page" href="{% url r.url %}">
+      <span class="rounded-full px-2 py-0.5 text-xs font-semibold {{ r.css }}">{{ r.tag }}</span>
+      <span class="font-semibold break-words">{{ r.title }}</span>
+      <span class="text-sm text-muted">{{ r.detail }}</span></a></li>
+    {% empty %}<li class="py-2 text-muted">All good. Nothing is low, broken or unpaid.</li>{% endfor %}
+  </ul>
+  {% if attention_more %}<p class="mt-2 text-sm text-muted">and {{ attention_more }} more on the Stock and Equipment pages.</p>{% endif %}
+</section>
+{% endif %}
 <div class="mt-4 grid gap-4 lg:grid-cols-[3fr_2fr]">
   <section class="card min-w-0 p-4"><h2 class="text-xl font-semibold">Sales, last 7 days (USD)</h2>
     <ol class="mt-4 flex h-52 items-end gap-1.5">

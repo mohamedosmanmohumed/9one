@@ -199,7 +199,9 @@ class StockItem(models.Model):
     unit_cost = models.PositiveIntegerField(null=True, blank=True,
                                             help_text="Cost per unit in cents")
     low_stock = models.DecimalField(max_digits=12, decimal_places=3,
-                                    default=0)
+                                    default=0)   # reorder at or below this
+    par_level = models.DecimalField(max_digits=12, decimal_places=3,
+                                    default=0)   # fill back up to this
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -315,6 +317,8 @@ class Asset(models.Model):
     purchase_cost = models.PositiveIntegerField(null=True, blank=True,
                                                 help_text="Cost in cents")
     warranty_until = models.DateField(null=True, blank=True)
+    service_every_months = models.PositiveSmallIntegerField(default=0)
+    next_service = models.DateField(null=True, blank=True)
     location = models.CharField(max_length=120, blank=True)
     notes = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

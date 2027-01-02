@@ -1,0 +1,13 @@
+{% load menu_extras %}
+<label class="text-xs font-semibold sm:col-span-2">Name<input name="name" value="{{ a.name|default:'' }}" maxlength="80" required class="field mt-1"></label>
+<label class="text-xs font-semibold">Type<select name="category" class="field mt-1">{% for value, label in category_choices %}<option value="{{ value }}" {% if value == a.category %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label class="text-xs font-semibold">Condition<select name="status" class="field mt-1">{% for value, label in status_choices %}<option value="{{ value }}" {% if value == a.status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label class="text-xs font-semibold">Where it is<input name="location" value="{{ a.location|default:'' }}" maxlength="120" class="field mt-1"></label>
+<label class="text-xs font-semibold">Service every (months)<input name="service_every_months" type="number" inputmode="numeric" min="0" max="120" value="{{ a.service_every_months|default:'' }}" class="field mt-1"></label>
+<label class="text-xs font-semibold">Next service date<input name="next_service" type="date" value="{{ a.next_service|date:'Y-m-d' }}" class="field mt-1"></label>
+<label class="text-xs font-semibold">Warranty until<input name="warranty_until" type="date" value="{{ a.warranty_until|date:'Y-m-d' }}" class="field mt-1"></label>
+<label class="text-xs font-semibold">Brand / model<input name="brand_model" value="{{ a.brand_model|default:'' }}" maxlength="80" class="field mt-1"></label>
+<label class="text-xs font-semibold">Serial number<input name="serial_number" value="{{ a.serial_number|default:'' }}" maxlength="80" class="field mt-1"></label>
+<label class="text-xs font-semibold">Bought on<input name="purchase_date" type="date" value="{{ a.purchase_date|date:'Y-m-d' }}" class="field mt-1"></label>
+<label class="text-xs font-semibold">Price paid, USD<input name="purchase_cost" type="number" inputmode="decimal" min="0" step="0.01" value="{% if a.purchase_cost %}{{ a.purchase_cost|usd }}{% endif %}" class="field mt-1"></label>
+<label class="text-xs font-semibold sm:col-span-2">Notes<input name="notes" value="{{ a.notes|default:'' }}" maxlength="300" class="field mt-1"></label>

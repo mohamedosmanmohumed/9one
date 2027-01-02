@@ -23,6 +23,12 @@ Edit `src/styles.css` or the templates, then `npm install && npm run css` to reb
 - Unpaid, unfinished orders can be cancelled by cashiers, managers and admins.
 - A payment page opens only for the person who ordered, signed-in staff, or the QR on the receipt.
 
+## Stock and equipment
+- Stock: "Delivery arrived", "Count stock" and "Thrown away" for each item. The shopping list shows anything at or below its "Order when down to" level.
+- Owners see every branch side by side and can move stock between them. Managers see their own branch.
+- Equipment: report a problem, mark it fixed, record routine service. Repair costs go to Expenses.
+- Overview lists what needs attention: low stock, broken or overdue equipment, served but unpaid orders.
+
 ## Before going live
 - Set `DEBUG` off, a long random `SECRET_KEY`, and `ALLOWED_HOSTS` to your domain.
 - Serve static and media files from the web server, over HTTPS, with secure cookies.

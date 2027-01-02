@@ -9,12 +9,13 @@ from urllib.parse import urlencode
 
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Sum
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
-from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.db.models import Avg, Count, Sum
+from django.core.exceptions import ValidationError
+from django import forms
+from django.db.models import Avg, Count, Prefetch, Sum
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -23,6 +24,7 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_POST
 
 from . import customer
+from . import ops
 from . import stock
 from .models import (Asset, AssetEvent, Branch, BranchTable, BranchTax,
                      Expense, MenuCategory, MenuItem, MenuItemIngredient,
@@ -34,13 +36,13 @@ PAGES = {
     StaffProfile.ROLE_ADMIN: [('overview', 'Overview'),
                               ('order', 'Take order'),
                               ('orders', 'Orders'), ('menu', 'Menu'),
-                              ('inventory', 'Inventory'), ('assets', 'Assets'),
+                              ('inventory', 'Stock'), ('assets', 'Equipment'),
                               ('team', 'Team'), ('branches', 'Branches'),
                               ('expenses', 'Expenses'), ('income', 'Income')],
     StaffProfile.ROLE_MANAGER: [('overview', 'Overview'),
                                 ('order', 'Take order'),
                                 ('orders', 'Orders'), ('menu', 'Menu'),
-                                ('inventory', 'Inventory'), ('assets', 'Assets'),
+                                ('inventory', 'Stock'), ('assets', 'Equipment'),
                                 ('team', 'Team'), ('branches', 'My branch'),
                                 ('expenses', 'Expenses'), ('income', 'Income')],
     StaffProfile.ROLE_CASHIER: [('order', 'Counter sale'), ('orders', 'Orders'),
@@ -845,6 +847,11 @@ def staff_overview(request, p):
         'text': f.text, 'when': f.created_at,
     } for f in sf_qs[:10]]
     ctx['site_feedback_count'] = sf_qs.count()
+    if p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER):
+        rows = ops.attention(branches)
+        ctx['attention'] = rows[:12]
+        ctx['attention_more'] = max(0, len(rows) - 12)
+        ctx['show_attention'] = True
     return render(request, 'staff_overview.html', ctx)
 
 
@@ -1021,6 +1028,19 @@ def _stock_branch(request, p, ctx):
     return b or (branches[0] if branches else None)
 
 
+def _thumbnail(request):
+    """The uploaded picture, None if none was sent, False if it isn't one."""
+    upload = request.FILES.get('thumbnail')
+    if not upload:
+        return None
+    try:
+        return forms.ImageField().clean(upload)
+    except ValidationError:
+        messages.error(request, 'The picture must be a JPG, PNG or WebP image, '
+                                'so it was not uploaded.')
+        return False
+
+
 def _can_manage_menu(p):
     return p.role in (StaffProfile.ROLE_ADMIN, StaffProfile.ROLE_MANAGER)
 
@@ -1194,7 +1214,7 @@ def staff_item_new(request, p):
             price=price,
             description=request.POST.get('desc', '').strip()[:250],
             image=request.POST.get('image', '').strip()[:500],
-            thumbnail=request.FILES.get('thumbnail') or None,
+            thumbnail=_thumbnail(request) or None,
             art='glass', color='#A8324A', opt='none')
         messages.success(request, f'{name} added to the menu')
     return _back(request, 'menu')
@@ -1236,7 +1256,7 @@ def staff_item_edit(request, p, slug):
     item.price = price
     item.description = request.POST.get('desc', '').strip()[:250]
     item.image = request.POST.get('image', '').strip()[:500]
-    thumb = request.FILES.get('thumbnail')
+    thumb = _thumbnail(request)
     if thumb:
         item.thumbnail = thumb
     item.is_available = request.POST.get('available') == 'on'
@@ -1323,9 +1343,47 @@ def _record_movement(branch, item, ttype, qty, cost, supplier, note, user):
                note=note, created_by=user)
 
 
+def _count_stock(branch, item, counted, user):
+    """A stock take: record the difference between the books and the shelf."""
+    with transaction.atomic():
+        level, _ = StockLevel.objects.get_or_create(branch=branch, item=item)
+        diff = counted - level.quantity
+        if diff:
+            stock.move(branch, item,
+                       StockTransaction.TYPE_ADJUSTMENT_IN if diff > 0
+                       else StockTransaction.TYPE_ADJUSTMENT_OUT,
+                       abs(diff), note=f'Stock count: {_qty(counted)} {item.unit}',
+                       created_by=user)
+    return diff
+
+
+def _transfer_stock(source, target, item, qty, user):
+    with transaction.atomic():
+        stock.move(source, item, StockTransaction.TYPE_ADJUSTMENT_OUT, qty,
+                   note=f'Moved to {target.name}', created_by=user)
+        stock.move(target, item, StockTransaction.TYPE_ADJUSTMENT_IN, qty,
+                   note=f'Moved from {source.name}', created_by=user)
+
+
+def _stock_item_fields(request):
+    category = request.POST.get('category')
+    if category not in dict(StockItem.CATEGORY_CHOICES):
+        category = StockItem.CATEGORY_OTHER
+    return {
+        'name': request.POST.get('name', '').strip()[:80],
+        'category': category,
+        'unit': request.POST.get('unit', '').strip()[:20] or 'pcs',
+        'low_stock': max(Decimal('0'),
+                         _decimal(request.POST.get('low_stock', '0'))),
+        'par_level': max(Decimal('0'),
+                         _decimal(request.POST.get('par_level', '0'))),
+        'unit_cost': _usd_to_cents(request.POST.get('unit_cost', '').strip()),
+    }
+
+
 @staff_page
 def staff_inventory(request, p):
-    """Stock items, quantities, movements, recipes and suppliers."""
+    """What's on the shelf, what to buy, and what changed."""
     if p.role == StaffProfile.ROLE_WAITER:
         return redirect('staff_orders')
     if not _can_manage_ops(p):
@@ -1333,58 +1391,62 @@ def staff_inventory(request, p):
         return redirect('staff_menu')
     ctx = page_context(request, p, 'inventory')
     ctx = _ops_context(request, p, ctx, 'inventory')
-    ops_branch = ctx['ops_branch']
+    # Owners on "All branches" see every branch side by side.
+    branches = (list(ctx['at_branches']) if p.sees_all_branches
+                else [p.branch] if p.branch else [])
+
+    def posted_branch(field='branch'):
+        raw = request.POST.get(field)
+        if raw:
+            return next((b for b in branches if str(b.id) == raw), None)
+        return ctx['ops_branch']
 
     if request.method == 'POST':
         action = request.POST.get('action', '')
-        if (action in ('edit_item', 'delete_item', 'add_recipe', 'remove_recipe')
+        if (action in ('edit_item', 'delete_item', 'add_recipe',
+                       'remove_recipe', 'transfer')
                 and not p.sees_all_branches):
             messages.error(request, 'Only the owner can change the shared '
-                                    'stock list and recipes')
+                                    'stock list and recipes, or move stock '
+                                    'between branches')
         elif action == 'add_supplier':
             name = request.POST.get('name', '').strip()[:80]
             if name:
-                _, created = Supplier.objects.get_or_create(name=name)
+                _, created = Supplier.objects.get_or_create(
+                    name=name, defaults={
+                        'phone': request.POST.get('phone', '').strip()[:40]})
                 messages.success(request, f'Supplier “{name}” '
                                  + ('added' if created else 'already exists'))
             else:
                 messages.error(request, 'Supplier name is required')
         elif action == 'add_item':
-            name = request.POST.get('name', '').strip()[:80]
-            category = request.POST.get('category')
-            if category not in dict(StockItem.CATEGORY_CHOICES):
-                category = StockItem.CATEGORY_OTHER
-            unit = request.POST.get('unit', '').strip()[:20] or 'pcs'
-            low = max(Decimal('0'), _decimal(request.POST.get('low_stock', '0')))
-            cost = _usd_to_cents(request.POST.get('unit_cost', ''))
-            if name:
-                StockItem.objects.create(
-                    name=name, category=category, unit=unit,
-                    unit_cost=cost, low_stock=low)
-                messages.success(request, f'Stock item “{name}” added')
-            else:
+            data = _stock_item_fields(request)
+            if not data['name']:
                 messages.error(request, 'Stock item name is required')
+            elif StockItem.objects.filter(name__iexact=data['name']).exists():
+                messages.error(request, f'“{data["name"]}” is already on the list')
+            else:
+                StockItem.objects.create(**data)
+                messages.success(request, f'Stock item “{data["name"]}” added. '
+                                          'Count it to set the quantity.')
         elif action == 'edit_item':
             item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
-            name = request.POST.get('name', '').strip()[:80]
-            if not name:
+            data = _stock_item_fields(request)
+            if not data['name']:
                 messages.error(request, 'Stock item name is required')
+            elif (data['unit'] != item.unit
+                  and (item.stock_transactions.exists()
+                       or item.recipe_uses.exists())):
+                messages.error(request, f'The unit of “{item.name}” can’t change '
+                               'once it has history or recipes: every saved '
+                               'quantity would mean something else. Add a new '
+                               'item instead.')
             else:
-                category = request.POST.get('category')
-                if category not in dict(StockItem.CATEGORY_CHOICES):
-                    category = StockItem.CATEGORY_OTHER
-                unit = request.POST.get('unit', '').strip()[:20] or 'pcs'
-                low = max(Decimal('0'),
-                          _decimal(request.POST.get('low_stock', '0')))
-                cost_raw = request.POST.get('unit_cost', '').strip()
-                item.name = name
-                item.category = category
-                item.unit = unit
-                item.low_stock = low
-                item.unit_cost = _usd_to_cents(cost_raw) if cost_raw else None
+                for field, value in data.items():
+                    setattr(item, field, value)
                 item.active = request.POST.get('active') == 'on'
                 item.save()
-                messages.success(request, f'Stock item “{name}” updated')
+                messages.success(request, f'Stock item “{item.name}” updated')
         elif action == 'delete_item':
             item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
             if StockTransaction.objects.filter(item=item).exists():
@@ -1395,29 +1457,51 @@ def staff_inventory(request, p):
                 name = item.name
                 item.delete()
                 messages.success(request, f'Stock item “{name}” deleted')
-        elif action == 'transaction':
+        elif action in ('transaction', 'count', 'transfer'):
             item = get_object_or_404(StockItem, pk=request.POST.get('item_id'))
-            ttype = request.POST.get('type')
-            if ttype not in dict(StockTransaction.TYPE_CHOICES):
-                messages.error(request, 'Choose a movement type')
-            elif ops_branch is None:
+            branch = posted_branch()
+            if branch is None:
                 messages.error(request, 'Choose a branch first')
+            elif action == 'count':
+                counted = _decimal(request.POST.get('counted', ''), None)
+                if counted is None or counted < 0:
+                    messages.error(request, 'Enter the quantity you counted')
+                else:
+                    diff = _count_stock(branch, item, counted, p.user)
+                    change = ('matches the records' if not diff else
+                              f'{"+" if diff > 0 else "−"}{_qty(abs(diff))} '
+                              f'{item.unit} corrected')
+                    messages.success(request, f'{item.name}, {branch.name}: '
+                                              f'{change}')
             else:
+                ttype = request.POST.get('type')
                 qty = _decimal(request.POST.get('quantity', '0'))
+                target = (posted_branch('to') if action == 'transfer'
+                          and request.POST.get('to') else None)
+                cost_raw = request.POST.get('cost', '').strip()
+                cost = _usd_to_cents(cost_raw) if cost_raw else None
                 if qty <= 0:
                     messages.error(request, 'Enter a quantity greater than zero')
+                elif action == 'transfer' and (target is None or target == branch):
+                    messages.error(request, 'Choose two different branches')
+                elif action == 'transaction' and \
+                        ttype not in dict(StockTransaction.TYPE_CHOICES):
+                    messages.error(request, 'Choose a movement type')
+                elif cost_raw and cost is None:
+                    messages.error(request, 'Enter a valid cost')
                 else:
-                    cost_raw = request.POST.get('cost', '').strip()
-                    cost = _usd_to_cents(cost_raw) if cost_raw else None
                     supplier_id = request.POST.get('supplier', '')
                     supplier = Supplier.objects.filter(pk=supplier_id).first() \
                         if supplier_id.isdigit() else None
+                    note = ': '.join(filter(None, [
+                        request.POST.get('reason', '').strip()[:40],
+                        request.POST.get('note', '').strip()]))[:200]
                     try:
-                        if cost_raw and cost is None:
-                            raise stock.NotEnoughStock('Enter a valid cost')
-                        _record_movement(
-                            ops_branch, item, ttype, qty, cost, supplier,
-                            request.POST.get('note', '').strip()[:200], p.user)
+                        if action == 'transfer':
+                            _transfer_stock(branch, target, item, qty, p.user)
+                        else:
+                            _record_movement(branch, item, ttype, qty, cost,
+                                             supplier, note, p.user)
                     except stock.NotEnoughStock as e:
                         messages.error(request, str(e))
                     else:
@@ -1451,182 +1535,223 @@ def staff_inventory(request, p):
         return redirect('staff_inventory')
 
     items = list(StockItem.objects.all())
-    level_map = {}
-    if ops_branch is not None:
-        level_map = {
-            l.item_id: l.quantity
-            for l in StockLevel.objects.filter(branch=ops_branch,
-                                               item__in=items)
-        }
+    levels = ops.levels_for(branches)
     uses_map = {}
     for use in MenuItemIngredient.objects.filter(
             stock_item__in=items).select_related('item'):
         uses_map.setdefault(use.stock_item_id, []).append({
             'id': use.id, 'name': use.item.name, 'qty': _qty(use.quantity)})
-    stock_rows = []
-    low_count = 0
-    for it in items:
-        on_hand = _decimal(level_map.get(it.id, Decimal('0'))) \
-            if ops_branch is not None else None
-        low = bool(ops_branch is not None and it.low_stock
-                   and on_hand <= it.low_stock)
-        low_count += 1 if low else 0
-        stock_rows.append({'item': it, 'qty': _qty(on_hand)
-                           if on_hand is not None else None,
-                           'has_qty': on_hand is not None,
-                           'low': low, 'uses': uses_map.get(it.id, [])})
-    transactions = []
-    if ops_branch is not None:
-        for t in StockTransaction.objects.filter(branch=ops_branch) \
-                .select_related('item', 'supplier', 'created_by')[:40]:
-            transactions.append({
-                't': t,
-                'sign': '-' if t.type in StockTransaction.OUT_TYPES else '+',
-                'qty': _qty(t.quantity),
-            })
+    rows = []
+    for item in items:
+        cells = []
+        for b in branches:
+            qty = levels.get((b.id, item.id))
+            state = (ops.status_of(qty, item.low_stock)
+                     if item.active else 'none')
+            cells.append({'branch': b, 'state': state,
+                          'label': ops.STATUS[state][0],
+                          'css': ops.STATUS[state][1],
+                          'qty': _qty(qty or 0)})
+        worst = min((c['state'] for c in cells), key=ops.RANK.index,
+                    default='none')
+        rows.append({'item': item, 'cells': cells, 'state': worst,
+                     'uses': uses_map.get(item.id, [])})
+    # Problems first, then alphabetical.
+    rows.sort(key=lambda r: (not r['item'].active,
+                             r['state'] not in ('negative', 'out', 'low'),
+                             r['item'].name.lower()))
+    history = [{'t': t, 'label': ops.movement_label(t),
+                'sign': '−' if t.type in StockTransaction.OUT_TYPES else '+',
+                'qty': _qty(t.quantity)}
+               for t in StockTransaction.objects.filter(branch__in=branches)
+               .select_related('item', 'supplier', 'created_by', 'branch')[:40]]
+    shopping = ops.shopping_list(branches, items, levels)
+    for r in shopping:
+        r['qty'], r['buy'] = _qty(r['qty']), _qty(r['buy'])
+    menu_items = list(MenuItem.objects.filter(is_available=True)
+                      .order_by('name').values('id', 'name'))
+    with_recipe = (MenuItem.objects.filter(is_available=True,
+                                           ingredients__isnull=False)
+                   .distinct().count())
     ctx.update({
-        'stock_rows': stock_rows,
-        'menu_items': list(MenuItem.objects.filter(is_available=True)
-                           .order_by('name').values('id', 'name')),
+        'rows': rows, 'branches_shown': branches,
+        'many': len(branches) > 1,
+        'menu_items': menu_items,
+        'no_recipe': len(menu_items) - with_recipe,
         'suppliers': list(Supplier.objects.all()),
-        'transactions': transactions,
+        'history': history,
+        'shopping': shopping,
+        'shopping_cost': sum(r['cost'] or 0 for r in shopping),
+        'stock_value': ops.stock_value(items, levels),
+        'waste_cost': ops.waste_this_month(branches),
         'categories': StockItem.CATEGORY_CHOICES,
-        'txn_types': StockTransaction.TYPE_CHOICES,
-        'low_count': low_count,
         'can_edit_shared': p.sees_all_branches,
+        'can_transfer': p.sees_all_branches and len(branches) > 1,
+        'ops_branches': [],
     })
     return render(request, 'staff_inventory.html', ctx)
 
 
+def _asset_fields(request, status):
+    category = request.POST.get('category')
+    if category not in dict(Asset.CATEGORY_CHOICES):
+        category = Asset.CATEGORY_OTHER
+    new_status = request.POST.get('status')
+    if new_status not in dict(Asset.STATUS_CHOICES):
+        new_status = status
+    every = request.POST.get('service_every_months', '').strip()
+    every = min(120, int(every)) if every.isdigit() else 0
+    bought = _date_or_none(request.POST.get('purchase_date'))
+    due = _date_or_none(request.POST.get('next_service'))
+    if every and due is None:
+        due = ops.add_months(timezone.localdate(), every)
+    text = lambda key, n: request.POST.get(key, '').strip()[:n]
+    return {
+        'name': text('name', 80), 'category': category, 'status': new_status,
+        'brand_model': text('brand_model', 80),
+        'serial_number': text('serial_number', 80),
+        'purchase_date': bought,
+        'purchase_cost': _usd_to_cents(request.POST.get('purchase_cost', '').strip()),
+        'warranty_until': _date_or_none(request.POST.get('warranty_until')),
+        'location': text('location', 120), 'notes': text('notes', 300),
+        'service_every_months': every, 'next_service': due,
+    }
+
+
+def _log_asset_event(asset, etype, when, cost, note, user):
+    AssetEvent.objects.create(asset=asset, type=etype, event_date=when,
+                              cost=cost, note=note, created_by=user)
+    if cost:
+        label = dict(AssetEvent.TYPE_CHOICES).get(etype, etype)
+        Expense.objects.create(
+            branch=asset.branch, amount=cost, created_by=user, spent_on=when,
+            category=Expense.CATEGORY_MAINTENANCE,
+            note=f'{asset.name}: {label}'[:200])
+
+
 @staff_page
 def staff_assets(request, p):
-    """Assets/equipment register with maintenance and repair log."""
+    """Equipment: what's broken, what's due, and its history."""
     if p.role == StaffProfile.ROLE_WAITER:
         return redirect('staff_orders')
     if not _can_manage_ops(p):
         messages.error(request, 'Admins and managers only')
         return redirect('staff_menu')
     ctx = page_context(request, p, 'assets')
-    ctx = _ops_context(request, p, ctx, 'assets')
-    allowed = {str(b.id) for b in ctx['at_branches']}
-
-    def _branch_for_post():
-        if p.sees_all_branches:
-            branch = Branch.objects.filter(
-                pk=request.POST.get('branch')).first()
-            if branch is not None and str(branch.id) in allowed:
-                return branch
-            return None
-        return p.branch
+    branches = (list(ctx['at_branches']) if p.sees_all_branches
+                else [p.branch] if p.branch else [])
+    allowed = {str(b.id): b for b in branches}
+    today = timezone.localdate()
 
     if request.method == 'POST':
         action = request.POST.get('action', '')
         if action == 'add_asset':
-            branch = _branch_for_post()
-            name = request.POST.get('name', '').strip()[:80]
+            branch = (allowed.get(request.POST.get('branch'))
+                      if p.sees_all_branches else p.branch)
+            data = _asset_fields(request, Asset.STATUS_WORKING)
             if branch is None:
-                messages.error(request, 'Choose a branch for this asset')
-            elif not name:
-                messages.error(request, 'Asset name is required')
+                messages.error(request, 'Choose a branch for this equipment')
+            elif not data['name']:
+                messages.error(request, 'Give the equipment a name')
             else:
-                category = request.POST.get('category')
-                if category not in dict(Asset.CATEGORY_CHOICES):
-                    category = Asset.CATEGORY_OTHER
-                status = request.POST.get('status')
-                if status not in dict(Asset.STATUS_CHOICES):
-                    status = Asset.STATUS_WORKING
-                Asset.objects.create(
-                    branch=branch, name=name, category=category,
-                    status=status,
-                    brand_model=request.POST.get('brand_model', '').strip()[:80],
-                    serial_number=request.POST.get('serial_number', '').strip()[:80],
-                    purchase_date=_date_or_none(request.POST.get('purchase_date')),
-                    purchase_cost=_usd_to_cents(request.POST.get('purchase_cost', '')),
-                    warranty_until=_date_or_none(request.POST.get('warranty_until')),
-                    location=request.POST.get('location', '').strip()[:120],
-                    notes=request.POST.get('notes', '').strip()[:300])
-                messages.success(request, f'Asset “{name}” added')
-        elif action in ('edit_asset', 'delete_asset', 'add_event'):
-            asset = get_object_or_404(Asset, pk=request.POST.get('asset_id'))
-            if str(asset.branch_id) not in allowed:
-                messages.error(request, 'That asset belongs to another branch')
-                return redirect('staff_assets')
-            if action == 'edit_asset':
-                name = request.POST.get('name', '').strip()[:80]
-                if not name:
-                    messages.error(request, 'Asset name is required')
-                else:
-                    category = request.POST.get('category')
-                    if category not in dict(Asset.CATEGORY_CHOICES):
-                        category = Asset.CATEGORY_OTHER
-                    status = request.POST.get('status')
-                    if status not in dict(Asset.STATUS_CHOICES):
-                        status = asset.status
-                    cost_raw = request.POST.get('purchase_cost', '').strip()
-                    asset.name = name
-                    asset.category = category
-                    asset.status = status
-                    asset.brand_model = request.POST.get('brand_model', '').strip()[:80]
-                    asset.serial_number = request.POST.get('serial_number', '').strip()[:80]
-                    asset.purchase_date = _date_or_none(request.POST.get('purchase_date'))
-                    asset.purchase_cost = _usd_to_cents(cost_raw) if cost_raw else None
-                    asset.warranty_until = _date_or_none(request.POST.get('warranty_until'))
-                    asset.location = request.POST.get('location', '').strip()[:120]
-                    asset.notes = request.POST.get('notes', '').strip()[:300]
-                    asset.save()
-                    messages.success(request, f'Asset “{name}” updated')
-            elif action == 'delete_asset':
-                if asset.events.exists():
-                    messages.error(request,
-                                   f'Cannot delete “{asset.name}” — it has a '
-                                   'service history. Mark it retired instead.')
-                else:
-                    name = asset.name
-                    asset.delete()
-                    messages.success(request, f'Asset “{name}” deleted')
+                Asset.objects.create(branch=branch, **data)
+                messages.success(request, f'“{data["name"]}” added')
+            return redirect('staff_assets')
+        asset = get_object_or_404(Asset.objects.select_related('branch'),
+                                  pk=request.POST.get('asset_id'))
+        if str(asset.branch_id) not in allowed:
+            messages.error(request, 'That equipment belongs to another branch')
+            return redirect('staff_assets')
+        note = request.POST.get('note', '').strip()[:300]
+        cost_raw = request.POST.get('cost', '').strip()
+        cost = _usd_to_cents(cost_raw) if cost_raw else None
+        when = _date_or_none(request.POST.get('event_date')) or today
+        if cost_raw and cost is None:
+            messages.error(request, 'Enter a valid cost')
+        elif action == 'edit_asset':
+            data = _asset_fields(request, asset.status)
+            if not data['name']:
+                messages.error(request, 'Give the equipment a name')
             else:
-                etype = request.POST.get('type')
-                if etype not in dict(AssetEvent.TYPE_CHOICES):
-                    messages.error(request, 'Choose an event type')
-                else:
-                    cost_raw = request.POST.get('cost', '').strip()
-                    if cost_raw and _usd_to_cents(cost_raw) is None:
-                        messages.error(request, 'Enter a valid cost')
-                        return redirect('staff_assets')
-                    AssetEvent.objects.create(
-                        asset=asset, type=etype,
-                        event_date=_date_or_none(request.POST.get('event_date'))
-                        or timezone.localdate(),
-                        cost=_usd_to_cents(cost_raw) if cost_raw else None,
-                        note=request.POST.get('note', '').strip()[:300],
-                        created_by=p.user)
-                    spent = _usd_to_cents(cost_raw) if cost_raw else None
-                    if spent:
-                        Expense.objects.create(
-                            branch=asset.branch, amount=spent, created_by=p.user,
-                            category=Expense.CATEGORY_MAINTENANCE,
-                            spent_on=_date_or_none(request.POST.get('event_date'))
-                            or timezone.localdate(),
-                            note=f'{asset.name}: {etype}'[:200])
-                    messages.success(request, f'{asset.name}: event logged')
+                for field, value in data.items():
+                    setattr(asset, field, value)
+                asset.save()
+                messages.success(request, f'“{asset.name}” updated')
+        elif action == 'delete_asset':
+            if asset.events.exists():
+                messages.error(request, f'Cannot delete “{asset.name}” — it has '
+                                        'a history. Mark it retired instead.')
+            else:
+                messages.success(request, f'“{asset.name}” deleted')
+                asset.delete()
+        elif action == 'report_problem':
+            if not note:
+                messages.error(request, 'Say what is wrong')
+            else:
+                stopped = request.POST.get('stopped') == 'on'
+                asset.status = (Asset.STATUS_OUT_OF_SERVICE if stopped
+                                else Asset.STATUS_NEEDS_REPAIR)
+                asset.save(update_fields=['status', 'updated_at'])
+                _log_asset_event(asset, AssetEvent.TYPE_NOTE, today, None,
+                                 f'Problem: {note}'[:300], p.user)
+                messages.success(request, f'{asset.name}: problem reported')
+        elif action == 'mark_fixed':
+            if asset.status == Asset.STATUS_RETIRED:
+                messages.error(request, f'“{asset.name}” is retired — '
+                                        'set its condition back with the '
+                                        'edit form instead.')
+            else:
+                asset.status = Asset.STATUS_WORKING
+                asset.save(update_fields=['status', 'updated_at'])
+                _log_asset_event(asset, AssetEvent.TYPE_REPAIR, when, cost,
+                                 note or 'Fixed', p.user)
+                messages.success(request, f'{asset.name}: working again')
+        elif action == 'serviced':
+            if asset.service_every_months:
+                asset.next_service = ops.add_months(
+                    when, asset.service_every_months)
+            else:
+                asset.next_service = None
+            asset.save(update_fields=['next_service', 'updated_at'])
+            _log_asset_event(asset, AssetEvent.TYPE_MAINTENANCE, when, cost,
+                             note or 'Serviced', p.user)
+            messages.success(request, f'{asset.name}: service recorded')
+        elif action == 'add_event':
+            etype = request.POST.get('type')
+            if etype not in dict(AssetEvent.TYPE_CHOICES):
+                messages.error(request, 'Choose an event type')
+            else:
+                _log_asset_event(asset, etype, when, cost, note, p.user)
+                messages.success(request, f'{asset.name}: event logged')
         return redirect('staff_assets')
 
-    assets = list(Asset.objects.filter(branch__in=ctx['at_branches'])
+    assets = list(Asset.objects.filter(branch__in=branches)
                   .select_related('branch')
-                  .prefetch_related('events__created_by'))
-    for asset in assets:
-        asset.recent_events = list(asset.events.all()[:6])
-        asset.events_count = asset.events.count()
-    status_counts = {s: 0 for s, _ in Asset.STATUS_CHOICES}
+                  .annotate(repair_spend=Coalesce(Sum('events__cost'), 0))
+                  .prefetch_related(
+                      Prefetch('events',
+                               AssetEvent.objects.select_related('created_by')[:6],
+                               to_attr='recent_events')))
     for a in assets:
-        status_counts[a.status] += 1
+        a.flags = ops.asset_flags(a, today)
+        a.broken = a.status in (Asset.STATUS_NEEDS_REPAIR,
+                                Asset.STATUS_OUT_OF_SERVICE)
+    assets.sort(key=lambda a: (a.status == Asset.STATUS_RETIRED, not a.flags,
+                               a.name.lower()))
+    live = [a for a in assets if a.status != Asset.STATUS_RETIRED]
     ctx.update({
         'assets': assets,
-        'status_counts': status_counts,
-        'form_branches': ctx['at_branches'] if p.sees_all_branches else [],
+        'total': len(live),
+        'broken': sum(a.broken for a in live),
+        'service_due': sum(any('Service' in t for _, t in a.flags)
+                           for a in live),
+        'value': sum(a.purchase_cost or 0 for a in live),
+        'repair_total': sum(a.repair_spend for a in assets),
+        'many': len(branches) > 1,
+        'form_branches': branches if p.sees_all_branches else [],
         'status_choices': Asset.STATUS_CHOICES,
         'category_choices': Asset.CATEGORY_CHOICES,
-        'event_types': AssetEvent.TYPE_CHOICES,
+        'today': today,
     })
     return render(request, 'staff_assets.html', ctx)
 
